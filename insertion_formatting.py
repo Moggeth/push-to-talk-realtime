@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-INSERTION_MODES = ("auto", "standalone", "insert")
+INSERTION_MODES = ("auto", "standalone", "insert", "casual")
 ABBREVIATIONS = frozenset(
     {"etc.", "e.g.", "i.e.", "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs."}
 )
@@ -248,9 +248,13 @@ class InsertionPlan:
     trim_terminal: bool = True
     reason: str = "explicit"
     automatic: bool = False
+    casual: bool = False
 
 
 def choose_plan(mode: str, context: CaretContext | None, *, bullet=False) -> InsertionPlan:
+    if mode == "casual":
+        base = choose_plan("auto", context, bullet=bullet)
+        return replace(base, label="Casual bullets" if bullet else "Casual", casual=True)
     if bullet:
         return InsertionPlan("standalone", "Bullets", reason="bullet")
     if mode == "standalone":
@@ -284,6 +288,11 @@ def choose_plan(mode: str, context: CaretContext | None, *, bullet=False) -> Ins
 
 
 def format_insertion(text: str, plan: InsertionPlan, standalone: str) -> str:
+    if plan.casual:
+        prepared = format_insertion(text, replace(plan, casual=False), standalone)
+        # Keep internal dots (3.14, example.com); drop sentence-final dots,
+        # including those just before closing quotes or the configured suffix.
+        return re.sub(r"""\.+(?=[)"'\u2019\u201d\]}]*(?:\s|$))""", "", prepared.lower())
     if not text.strip():
         return ""
     if plan.style == "standalone":

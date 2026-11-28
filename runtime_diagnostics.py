@@ -139,7 +139,7 @@ TOKENS = {
         "continuation",
         "word_replacement",
     },
-    "insertion_mode": {"auto", "standalone", "insert"},
+    "insertion_mode": {"auto", "standalone", "insert", "casual"},
     "insertion_style": {"standalone", "insert"},
     "context_status": {
         "ok",

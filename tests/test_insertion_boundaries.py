@@ -3,6 +3,21 @@ import pytest
 from insertion_formatting import CaretContext, choose_plan, format_insertion
 
 
+@pytest.mark.parametrize("bullet", [False, True])
+def test_casual_output(bullet):
+    text = 'VISIT Example.COM. Version 3.14. "Done." Ready?'
+    prefix, suffix = ("- ", "\n") if bullet else ("", " ")
+    result = format_insertion(
+        text, choose_plan("casual", None, bullet=bullet), prefix + text + suffix
+    )
+    assert result == prefix + 'visit example.com version 3.14 "done" ready?' + suffix
+
+
+def test_casual_mid_sentence():
+    plan = choose_plan("casual", CaretContext("Try", " next"))
+    assert format_insertion("NASA.", plan, "NASA. ") == " nasa"
+
+
 @pytest.mark.parametrize(
     "before,after,text,replacing,wanted",
     [

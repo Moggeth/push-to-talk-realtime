@@ -1,6 +1,11 @@
 Push-to-talk Transcription
 ==========================
 
+Choose **Settings > Recording > Text insertion > Casual** for lowercase pasted
+dictation without sentence-ending periods. It uses Auto spacing, retains question
+marks and internal dots (such as decimals), and works with bullets. The setting
+persists; switch back to Auto for normal casing. Raw history is unchanged.
+
 Auto insertion treats marker-only caret context as blank, but preserves joiners
 within words. It recognizes indented list starts and handles quoted mid-sentence
 replacements without discarding their quotes.

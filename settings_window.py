@@ -43,7 +43,7 @@ class SettingsWindow:
         self.add_flag(recording, "toggle_mode_enabled", "Tap to start / stop")
         ttk.Label(recording, text="Text insertion").grid(sticky="w", pady=(18, 6))
         self.insertion = ttk.Combobox(
-            recording, state="readonly", values=["Auto", "Standalone", "Insert"]
+            recording, state="readonly", values=["Auto", "Standalone", "Insert", "Casual"]
         )
         self.insertion.set(payload.get("insertion_mode", "auto").title())
         self.insertion.grid(sticky="ew")

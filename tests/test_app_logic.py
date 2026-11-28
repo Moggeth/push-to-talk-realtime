@@ -2093,6 +2093,7 @@ def test_menu_builders_include_expected_top_level_items(monkeypatch):
         "Insertion: Auto",
         "Insertion: Standalone",
         "Insertion: Insert",
+        "Insertion: Casual",
         str(app.pystray.Menu.SEPARATOR),
         "Suffix: None",
         "Suffix: Space",

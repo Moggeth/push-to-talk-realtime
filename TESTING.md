@@ -1,5 +1,8 @@
 # Testing (Plain Language)
 
+Casual insertion tests cover lowercase output, multiple sentences, decimal and
+domain dots, quoted endings, question marks, bullet layout and mid-sentence spacing.
+
 Context audit: `tests/test_insertion_boundaries.py` covers marker-only fields,
 joiners in words, indented lists, quoted replacements, protected abbreviations,
 and closing punctuation. Seven examples failed before the fixes. The examples

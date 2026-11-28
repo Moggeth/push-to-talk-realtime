@@ -1510,7 +1510,7 @@ def _paste_text_unlocked(text: str, target: PasteTarget | None = None, *, bullet
         context_metadata = {"context_status": "unavailable"}
     plan = choose_plan(insertion_mode, context, bullet=bullet_mode)
     standalone = prepared
-    if not bullet_mode:
+    if not bullet_mode or plan.casual:
         prepared = format_insertion(text, plan, prepared)
     from runtime_diagnostics import context_shape
 
