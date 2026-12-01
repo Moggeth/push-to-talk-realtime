@@ -1,5 +1,9 @@
 # Testing (Plain Language)
 
+Motion Studio: `pytest -vv tests/test_motion_studio.py` checks the release
+handoff and renders each concept/mode at actual size. Compare on light and
+dark backgrounds in the standalone app; no live recording is required.
+
 Cursor feedback tests check that narrow labels fit and reuse their font.
 Insertion boundary cases cover abbreviations immediately before a full stop.
 

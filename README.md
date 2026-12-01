@@ -1,6 +1,14 @@
 Push-to-talk Transcription
 ==========================
 
+**Motion Studio (local preview):** double-click `Motion Studio.pyw` or run
+`python motion_studio.py`. Compare Orbit, Split Halo and Pulse Core simultaneously.
+Sequence loops through recording, release, overlapping jobs and completion;
+select a state to isolate it. Switch Raw/Tidy/Fun, light backdrop or reduced
+motion, slow playback, pause or step a frame. Each column includes a 1x sample.
+This is a simulator: no microphone, global hooks, API calls or live settings.
+Close its window to stop; it is independent of the production cursor and tray.
+
 Cursor bullet dots have contrasting rims for light and dark backgrounds.
 Long insertion feedback labels reuse their fitted font throughout the animation.
 
