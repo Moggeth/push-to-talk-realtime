@@ -1,6 +1,9 @@
 Push-to-talk Transcription
 ==========================
 
+Cursor bullet dots have contrasting rims for light and dark backgrounds.
+Long insertion feedback labels reuse their fitted font throughout the animation.
+
 Choose **Settings > Recording > Text insertion > Casual** for lowercase pasted
 dictation without sentence-ending periods. It uses Auto spacing, retains question
 marks and internal dots (such as decimals), and works with bullets. The setting

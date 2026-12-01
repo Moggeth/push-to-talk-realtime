@@ -329,6 +329,15 @@ def format_insertion(text: str, plan: InsertionPlan, standalone: str) -> str:
     if context is None:
         return cleaned if plan.style == "insert" else standalone
     before, after = visible_context(context.before), visible_context(context.after)
+    # An existing full stop can supply the final dot of an abbreviation.
+    if (
+        after.startswith(".")
+        and not after.startswith("..")
+        and cleaned.endswith(".")
+        and not cleaned.endswith("..")
+        and protected_terminal(cleaned)
+    ):
+        cleaned = cleaned[:-1]
     # Avoid duplicate punctuation at a splice, including standalone inserts.
     if (
         after[:1] in (".", "!", "?", ",", ";", ":")

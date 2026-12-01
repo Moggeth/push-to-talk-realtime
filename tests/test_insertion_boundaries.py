@@ -31,6 +31,8 @@ def test_casual_mid_sentence():
         ("She said.", "", '"That works."', False, ' "That works." '),
         ("Finished!}", "", "This works.", False, " This works. "),
         ("Change ", " here", "!", False, ""),
+        ("Ask ", ". Next", "Dr.", False, "Dr"),
+        ("In the ", ". Next", "U.S.", False, "U.S"),
     ],
 )
 def test_auto_boundaries(before, after, text, replacing, wanted):

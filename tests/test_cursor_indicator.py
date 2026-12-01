@@ -322,3 +322,12 @@ def test_flourish_and_audio_motion_are_consistent_across_refresh_rates():
             math.hypot(frame.center_dx - baseline.center_dx, frame.center_dy - baseline.center_dy)
             < 0.05
         )
+
+
+def test_fitted_feedback_font_is_reused():
+    from cursor_indicator import indicator_label_font
+
+    label = "Auto: unavailable"
+    font = indicator_label_font(4, label, 64)
+    assert font.getlength(label) <= (64 - 8) * 4
+    assert indicator_label_font(4, label, 64) is font

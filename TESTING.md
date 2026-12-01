@@ -1,5 +1,8 @@
 # Testing (Plain Language)
 
+Cursor feedback tests check that narrow labels fit and reuse their font.
+Insertion boundary cases cover abbreviations immediately before a full stop.
+
 Casual insertion tests cover lowercase output, multiple sentences, decimal and
 domain dots, quoted endings, question marks, bullet layout and mid-sentence spacing.
 

@@ -485,9 +485,12 @@ class IndicatorAnimator:
         )
 
 
-@lru_cache(maxsize=4)
-def indicator_label_font(scale: int):
-    return ImageFont.load_default(size=11 * scale)
+@lru_cache(maxsize=64)
+def indicator_label_font(scale: int, label: str = "", size: int = INDICATOR_SIZE):
+    font = ImageFont.load_default(size=11 * scale)
+    while font.size > 1 and font.getlength(label) > (size - 8) * scale:
+        font = ImageFont.load_default(size=font.size - 1)
+    return font
 
 
 def draw_background_orbit(draw, orbit: OrbitFrame, center: float, scale: int):
@@ -643,10 +646,7 @@ def render_indicator_image(
                 dr = dot * marker
                 draw.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=fill)
     if label:
-        font = indicator_label_font(scale)
-        # Temporary insertion decisions must fit the fixed cursor surface.
-        while font.size > 1 and font.getlength(label) > render_size - 8 * scale:
-            font = ImageFont.load_default(size=max(1, font.size - 1))
+        font = indicator_label_font(scale, label, size)
         draw.text(
             (center, render_size - (12 if bullet_mode else 5) * scale),
             label,
@@ -659,12 +659,14 @@ def render_indicator_image(
     if bullet_mode:
         # Geometry, not font glyphs: consistent even with the bundled fallback font.
         y = render_size - 7 * scale
-        r = 1.5 * scale
+        r = 2 * scale
         for offset in (-6, 0, 6):
             x = center + offset * scale
             draw.ellipse(
                 (x - r, y - r, x + r, y + r),
                 fill=(255, 255, 255, round(255 * alpha_scale)),
+                outline=(24, 24, 24, round(220 * alpha_scale)),
+                width=scale,
             )
     if activity == "rewriting" and radius > 5 * scale:
         draw.arc(
