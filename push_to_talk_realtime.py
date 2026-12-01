@@ -30,6 +30,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from usage_tracking import UsageMeter, UsageStore, usage_path
 from transcription_progress import TimingEstimator
+import session_latency
 from mouse_gestures import GestureMonitor
 from rich_clipboard import add_bullet_html
 from insertion_formatting import (
@@ -1236,6 +1237,7 @@ def metered_rewrite_request(**request):
         return response
 
 
+@session_latency.stage("rewrite_ms")
 def post_process_transcript(text: str, model: str, instructions: str) -> str:
     cleaned = (text or "").strip()
     if not cleaned:
@@ -1456,6 +1458,7 @@ def enforce_transcription_engine_dependencies() -> None:
             state.recorded_transcription_model = "gpt-transcribe"
 
 
+@session_latency.stage("paste_ms")
 def paste_text(text: str, target: PasteTarget | None = None, *, bullet_mode: bool = False):
     try:
         with output_transaction():
@@ -1476,6 +1479,7 @@ def _paste_text_unlocked(text: str, target: PasteTarget | None = None, *, bullet
         suffix_mode = state.paste_suffix_mode
         state.insertion_sequence += 1
         insertion_id = state.insertion_sequence
+        session_latency.mark(insertion_id=insertion_id)
         state.last_output_preparation = None
     context = None
     context_started = time.perf_counter()
@@ -1702,6 +1706,7 @@ def mark_post_processing_finished() -> None:
     update_tray_status("post-processing finished")
 
 
+@session_latency.stage("output_wait_ms")
 def wait_for_output_turn(session_id: int) -> bool:
     deadline = time.monotonic() + OUTPUT_TURN_WAIT_TIMEOUT_S
     with state.output_condition:
@@ -1762,6 +1767,7 @@ def append_dictation_history_entry(text: str) -> None:
     append_history_entry(text, "Dictation")
 
 
+@session_latency.stage("raw_archive_ms")
 def archive_raw_transcript(
     *,
     mode: str,
@@ -1793,6 +1799,7 @@ def archive_raw_transcript(
         return None
 
 
+@session_latency.stage("final_archive_ms")
 def archive_final_transcript(
     entry_id: int | None,
     *,
@@ -2922,6 +2929,7 @@ def finish_capture_session(session_id: int) -> CaptureTimestamps:
     return timestamps
 
 
+@session_latency.stage("capture_stop_ms")
 def stop_capture_session(recorder: Any, session_id: int) -> CaptureTimestamps:
     try:
         recorder.stop()
@@ -3015,6 +3023,10 @@ def finalize_session_transcription(
                 session_id, mode=rewrite_mode, started_at=time.monotonic(), expected_s=expected_s
             )
     use_realtime = transcription_engine == TRANSCRIPTION_ENGINE_LIVE
+    session_latency.mark(
+        audio_s=audio_duration_s,
+        latency_model=LIVE_TRANSCRIBE_MODEL if use_realtime else recorded_model,
+    )
     mark_transcription_started(live_finalizing=use_realtime)
     log(
         "\n[Transcribing] "
@@ -3055,11 +3067,13 @@ def finalize_session_transcription(
         else:
             transcript_text = transcribe_audio(chunks, transcription_engine, recorded_model)
 
+        engine_s = time.perf_counter() - started_at
+        session_latency.mark(
+            engine_ms=round(engine_s * 1000, 2), transcript_available=bool(transcript_text.strip())
+        )
         if transcript_text.strip():
             try:
-                TRANSCRIPTION_TIMINGS.observe(
-                    timing_key, audio_duration_s, time.perf_counter() - started_at
-                )
+                TRANSCRIPTION_TIMINGS.observe(timing_key, audio_duration_s, engine_s)
             except Exception as exc:
                 log("[Metrics] Timing observation failed; preserving transcript:", exc)
         processed_text = transcript_text
@@ -3281,6 +3295,7 @@ def deliver_session_output(
         )
 
 
+@session_latency.session(lambda event, **fields: APP_DIAGNOSTICS.emit(event, **fields))
 def start_listening(
     mode: str,
     hotkey_name: str,
@@ -3425,6 +3440,7 @@ def start_listening(
         capture_error = exc
         log(f"[Session {session_id}] Capture failed:", exc)
     finally:
+        session_latency.stopped(session_id)
         capture_timestamps = stop_capture_session(recorder, session_id)
     if capture_error is not None or shutdown_event.is_set():
         cancel_realtime_worker(

@@ -23,6 +23,7 @@ MAX_BYTES = 4 * 1024 * 1024
 BACKUPS = 4
 COMPONENTS = {"app", "launcher", "supervisor", "manager", "task"}
 EVENTS = {
+    "session_latency",
     "insertion_decision",
     "insertion_output",
     "bullet_output",
@@ -58,6 +59,19 @@ EVENTS = {
     "task_failed",
 }
 NUMBERS = {
+    "session_id",
+    "audio_s",
+    "stop_to_finish_ms",
+    "stop_to_paste_return_ms",
+    "engine_ms",
+    "sdk_ms",
+    "capture_stop_ms",
+    "raw_archive_ms",
+    "final_archive_ms",
+    "rewrite_ms",
+    "output_wait_ms",
+    "paste_ms",
+    "realtime_factor",
     "context_diagnostics_version",
     "before_visible_length",
     "after_visible_length",
@@ -89,6 +103,7 @@ NUMBERS = {
     "recovery_count",
 }
 BOOLEANS = {
+    "transcript_available",
     "caret_at_editor_start",
     "caret_at_editor_end",
     "before_has_word",
@@ -126,6 +141,13 @@ BOOLEANS = {
     "python_present",
 }
 TOKENS = {
+    "latency_model": {
+        "gpt-live-transcribe",
+        "gpt-transcribe",
+        "gpt-4o-transcribe",
+        "gpt-4o-mini-transcribe",
+        "whisper-1",
+    },
     "suffix_mode": {"none", "space", "newline"},
     "context_scope": {"direct", "child_range", "descendant", "unavailable"},
     "input_initial": {"empty", "upper", "lower", "other"},

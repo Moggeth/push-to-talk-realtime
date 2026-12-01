@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from session_latency import stage
 from usage_tracking import UsageMeter
 
 
@@ -65,7 +66,8 @@ def transcribe_recording(
         request["prompt"] = config.prompt
     with UsageMeter(config.model, "transcription") as meter:
         meter.seconds = len(pcm) / config.sample_rate
-        response = client.audio.transcriptions.create(**request)
+        with stage("sdk_ms"):
+            response = client.audio.transcriptions.create(**request)
         meter.usage = getattr(response, "usage", None)
     return getattr(response, "text", "") or ""
 

@@ -1,6 +1,18 @@
 Push-to-talk Transcription
 ==========================
 
+**Slow short dictations:** run `python latency_report.py` for typical and p95
+waits by model and clip length, wait/audio ratios, and the slowest short clips.
+The bounded timing database contains successful, nonempty results only. For live
+transcription the measured wait is finalization, not total streaming time.
+After tray Restart, one content-free `session_latency` diagnostic per finalized
+worker records audio length, model, observed stop-to-worker-finish time,
+transcription and (recorded only) SDK-call time, archive/rewrite, output queue,
+and paste durations where reached. SDK time is **within** engine time and includes
+network, provider and SDK retries; it is not server-only time. Pair run ID and
+insertion ID with insertion decisions/outcomes. Missing stages were not timed;
+this does not measure physical key release or the receiving app's repaint.
+
 **Motion Studio (local preview):** double-click `Motion Studio.pyw` or run
 `python motion_studio.py`. Compare Orbit, Split Halo and Pulse Core simultaneously.
 Sequence loops through recording, release, overlapping jobs and completion;

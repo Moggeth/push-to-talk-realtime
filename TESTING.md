@@ -1,5 +1,8 @@
 # Testing (Plain Language)
 
+Short-clip diagnostics: `tests/test_session_latency.py` checks model/duration
+grouping, ratio arithmetic, scope isolation, redaction and failed-stage timing.
+
 Motion Studio: `pytest -vv tests/test_motion_studio.py` checks the release
 handoff and renders each concept/mode at actual size. Compare on light and
 dark backgrounds in the standalone app; no live recording is required.
