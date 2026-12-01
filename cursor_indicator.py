@@ -75,6 +75,7 @@ class OrbitFrame:
     failed: bool = False
     drop: float = 0.0
     queued: int = 0
+    estimated: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,10 +125,15 @@ class BackgroundOrbit:
     def update(self, snapshot, now, primary_phase):
         dt = 0.0 if self.last_at is None else min(0.1, max(0.0, now - self.last_at))
         self.last_at = now
-        self.phase = (self.phase + 120 * dt) % 360
         jobs = list(snapshot.jobs)
         # The primary displays the newest pending job when the microphone is idle.
         background = jobs if snapshot.activity == "recording" and snapshot.visible else jobs[:-1]
+        speed = (
+            {"raw": 432, "tidy": 500, "fun": 560}.get(background[0].mode, 432)
+            if background
+            else 432
+        )
+        self.phase = (self.phase + speed * dt) % 360
         terminal_ids = {terminal.job_id for terminal in snapshot.terminals}
         if (
             self.was_active
@@ -171,6 +177,7 @@ class BackgroundOrbit:
                     mode=job.mode,
                     split=job.phase == "rewriting",
                     queued=max(0, len(background) - 1),
+                    estimated=estimated is not None,
                 )
             )
         self.last_lead = frames[0] if frames else None
@@ -493,29 +500,68 @@ def indicator_label_font(scale: int, label: str = "", size: int = INDICATOR_SIZE
     return font
 
 
+@dataclass(frozen=True)
+class RingPath:
+    cx: float
+    cy: float
+    radius: float
+    scale: int
+
+    def stroke(self, draw, start, extent, thickness, fill):
+        # Pillow strokes inward from the box. Expand half the raster stroke
+        # so the track, traveler and highlights share one physical centerline.
+        width = max(1, round(thickness * self.scale))
+        outer = self.radius * self.scale + (width - 1) / 2
+        bounds = tuple(
+            round(n) for n in (self.cx - outer, self.cy - outer, self.cx + outer, self.cy + outer)
+        )
+        draw.arc(bounds, start=start, end=start + extent, fill=fill, width=width)
+
+    def traveler(self, draw, head, extent, thickness, fill, mode, *, processing, estimated):
+        if mode == "tidy" and processing and not estimated:
+            for offset in (0, 120, 240):
+                self.stroke(draw, head + offset - min(46, extent), min(46, extent), thickness, fill)
+        elif mode == "fun" and not estimated:
+            for i in range(6):
+                segment = extent / 6
+                self.stroke(
+                    draw,
+                    head - (i + 1) * segment,
+                    max(1, segment - 1.8),
+                    thickness * (1 - i * 0.12),
+                    (*fill[:3], round(fill[3] * (1 - i * 0.12))),
+                )
+        else:
+            self.stroke(draw, head - extent, extent, thickness, fill)
+        highlight = (*(round(v + (255 - v) * 0.52) for v in fill[:3]), fill[3])
+        tip = min(9, extent)
+        self.stroke(draw, head - tip, tip, thickness, highlight)
+
+
 def draw_background_orbit(draw, orbit: OrbitFrame, center: float, scale: int):
-    radius = orbit.radius * scale
     cy = center + orbit.drop * scale
-    bounds = (center - radius, cy - radius, center + radius, cy + radius)
+    ring = RingPath(center, cy, orbit.radius, scale)
     fill = (*orbit.color[:3], round(255 * orbit.opacity))
     if not orbit.ticks and not orbit.failed:
-        draw.ellipse(
-            bounds,
-            outline=(*orbit.color[:3], round(70 * orbit.opacity)),
-            width=max(1, round(0.8 * scale)),
-        )
+        ring.stroke(draw, 0, 360, 0.8, (*orbit.color[:3], round(70 * orbit.opacity)))
     count = 3 if orbit.failed else 2 if orbit.split else 1
     gap = 10 if orbit.failed else 8 if orbit.split else 0
     part = (orbit.extent - gap * (count - 1)) / count
     for index in range(count):
         start = orbit.phase - orbit.extent + index * (part + gap)
-        draw.arc(
-            bounds,
-            start=start,
-            end=start + part,
-            fill=fill,
-            width=max(1, round(orbit.width * scale)),
-        )
+        if count == 1 and not orbit.ticks and orbit.extent < 359:
+            ring.traveler(
+                draw,
+                orbit.phase,
+                part,
+                orbit.width,
+                fill,
+                orbit.mode,
+                processing=True,
+                estimated=orbit.estimated,
+            )
+        else:
+            ring.stroke(draw, start, part, orbit.width, fill)
 
     def point(angle, r):
         return center + math.cos(math.radians(angle)) * r * scale, cy + math.sin(
@@ -537,13 +583,7 @@ def draw_background_orbit(draw, orbit: OrbitFrame, center: float, scale: int):
         r = 1.3 * scale
         draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
     if orbit.queued > 3:
-        draw.arc(
-            bounds,
-            start=orbit.phase - orbit.extent - 60,
-            end=orbit.phase - orbit.extent - 56,
-            fill=fill,
-            width=max(1, round(1.2 * scale)),
-        )
+        ring.stroke(draw, orbit.phase - orbit.extent - 60, 4, 1.2, fill)
     if orbit.ticks:
         for index in range(8):
             # Retain the completion's orientation while the active traveler continues.
@@ -591,35 +631,33 @@ def render_indicator_image(
     cx = center + frame.center_dx * scale
     cy = center + frame.center_dy * scale
     radius = frame.radius * scale
-    bounds = (
-        round(cx - radius),
-        round(cy - radius),
-        round(cx + radius),
-        round(cy + radius),
-    )
+    ring = RingPath(cx, cy, frame.radius, scale)
     image = Image.new("RGBA", (render_size, render_size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     for orbit in orbits:
         draw_background_orbit(draw, orbit, center, scale)
     alpha_scale = min(1.0, max(0.0, opacity))
     track_rgb = muted_color(color)[:3]
-    draw.ellipse(
-        bounds,
-        outline=(*track_rgb, round(178 * alpha_scale)),
-        width=max(1, round(TRACK_WIDTH * scale)),
-    )
+    ring.stroke(draw, 0, 360, TRACK_WIDTH, (*track_rgb, round(178 * alpha_scale)))
     extent = (
         frame.arc_extent
-        if mode == "raw" or frame.estimated
-        else (42.0 if mode == "tidy" else 66.0) * frame.extent_gain
+        if frame.estimated
+        else min(
+            frame.arc_extent,
+            (42.0 if mode == "tidy" else 62.0 if mode == "fun" else 38.0) * frame.extent_gain,
+        )
     )
     end_angle = frame.arc_start + frame.arc_extent
-    draw.arc(
-        bounds,
-        start=end_angle - extent,
-        end=end_angle,
-        fill=(*color[:3], round(color[3] * alpha_scale)),
-        width=max(1, round(frame.arc_width * scale)),
+    fill = (*color[:3], round(color[3] * alpha_scale))
+    ring.traveler(
+        draw,
+        end_angle,
+        extent,
+        frame.arc_width,
+        fill,
+        mode,
+        processing=activity == "transcribing",
+        estimated=frame.estimated,
     )
     if mode in ("tidy", "fun"):
 
@@ -631,6 +669,14 @@ def render_indicator_image(
         marker = min(1.0, frame.radius / 25.0) * frame.marker_scale * scale
         fill = (*color[:3], round(255 * alpha_scale))
         if mode == "tidy":
+            if activity == "recording":
+                for index in range(8):
+                    angle = index * 45
+                    draw.line(
+                        [point(angle, radius), point(angle, radius + 2.2 * marker)],
+                        fill=(*color[:3], round(170 * alpha_scale)),
+                        width=max(1, scale),
+                    )
             r = 3.2 * marker
             draw.polygon([(x, y - r), (x + r, y), (x, y + r), (x - r, y)], fill=fill)
         else:
@@ -669,18 +715,7 @@ def render_indicator_image(
                 width=scale,
             )
     if activity == "rewriting" and radius > 5 * scale:
-        draw.arc(
-            (
-                cx - radius + 4 * scale,
-                cy - radius + 4 * scale,
-                cx + radius - 4 * scale,
-                cy + radius - 4 * scale,
-            ),
-            start=end_angle + 150,
-            end=end_angle + 200,
-            fill=(*color[:3], round(150 * alpha_scale)),
-            width=scale,
-        )
+        ring.stroke(draw, end_angle + 150, 50, 1, (*color[:3], round(150 * alpha_scale)))
     elif activity == "error":
         # A stationary central warning is distinguishable without relying on color.
         draw.line(

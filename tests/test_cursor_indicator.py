@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from cursor_indicator import (
     INDICATOR_IDLE_POLL_FPS,
@@ -12,6 +12,7 @@ from cursor_indicator import (
     INDICATOR_TARGET_FPS,
     CursorIndicatorSnapshot,
     IndicatorAnimator,
+    RingPath,
     color_hex,
     indicator_frame,
     muted_color_hex,
@@ -20,6 +21,32 @@ from cursor_indicator import (
 )
 
 MICROPHONE_COLOR = (220, 53, 69, 255)
+
+
+def test_traveler_shares_track_centerline_as_radius_and_stroke_change():
+    # Check actual Pillow pixels, including displaced centers and the outer lane.
+    for radius in (6.5, 25.25, 36, 40.5):
+        ring = RingPath(192.75, 191.25, radius, 4)
+        for mode in ("raw", "tidy", "fun"):
+            for thickness in (1.25, 3.8):
+                for processing in (False, True):
+                    image = Image.new("RGBA", (384, 384))
+                    ring.traveler(
+                        ImageDraw.Draw(image),
+                        4,
+                        38,
+                        thickness,
+                        MICROPHONE_COLOR,
+                        mode,
+                        processing=processing,
+                        estimated=False,
+                    )
+                    y = round(ring.cy)
+                    xs = [x for x in range(round(ring.cx), 384) if image.getpixel((x, y))[3]]
+                    assert xs
+                    assert abs((xs[0] + xs[-1]) / 2 - (ring.cx + radius * 4)) <= 1
+
+
 TRANSCRIBING_COLOR = (255, 166, 0, 255)
 
 

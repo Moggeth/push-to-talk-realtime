@@ -1,5 +1,9 @@
 # Testing (Plain Language)
 
+Orbit renderer: a raster test measures traveler centerlines through entry,
+settled and outer-ring radii, with subpixel displacement and varying stroke
+widths. Run the cursor, overlap and transcription-progress tests together.
+
 Short-clip diagnostics: `tests/test_session_latency.py` checks model/duration
 grouping, ratio arithmetic, scope isolation, redaction and failed-stage timing.
 
