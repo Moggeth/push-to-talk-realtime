@@ -27,7 +27,11 @@ def apply_punctuation_options(
     if cleaned and capitalize:
         cleaned = cleaned[0].upper() + cleaned[1:]
 
-    if cleaned and terminal_punct and cleaned[-1] not in ".!?":
+    if (
+        cleaned
+        and terminal_punct
+        and not cleaned.rstrip("\"'\u2019\u201d)]}").endswith((".", "!", "?"))
+    ):
         cleaned += "."
 
     return cleaned

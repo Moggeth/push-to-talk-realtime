@@ -22,6 +22,15 @@ joiners in words, indented lists, quoted replacements, protected abbreviations,
 and closing punctuation. Seven examples failed before the fixes. The examples
 are synthetic: they do not identify which character caused an earlier live failure.
 
+## Paste and punctuation regressions
+
+Mock both copy and readback when testing shortcut paste. The late-change
+test in test_rich_clipboard.py covers ordinary and bullet dictation: if
+clipboard text changes during the delay, neither may send the shortcut.
+test_insertion_formatting.py checks spacing around straight quotes and
+non-ASCII names (Noël previously matched the opener "No"; André did not).
+test_text_processing.py checks terminal punctuation inside quotes and brackets.
+
 ## Blank-Field Context Diagnostics (2026-10-20)
 
 `tests/test_context_diagnostics.py` checks NUL, zero-width space, joiners, BOM and

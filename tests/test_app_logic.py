@@ -308,6 +308,7 @@ def test_start_recorder_with_fallback_returns_false_when_no_other_device(monkeyp
 
 def test_paste_text_copies_prepared_text_and_sends_shortcut(monkeypatch):
     copied = []
+    monkeypatch.setattr(app.pyperclip, "paste", lambda: copied[-1])
     paste_calls = []
     monkeypatch.setattr(app, "prepare_clipboard_text", lambda text, **_: f"{text} ")
     monkeypatch.setattr(app.pyperclip, "copy", copied.append)
@@ -382,6 +383,7 @@ def test_paste_text_returns_false_for_blank_prepared_text(monkeypatch):
 
 def test_paste_text_returns_false_when_shortcut_fails(monkeypatch):
     copied = []
+    monkeypatch.setattr(app.pyperclip, "paste", lambda: copied[-1])
     monkeypatch.setattr(app, "prepare_clipboard_text", lambda text, **_: text)
     monkeypatch.setattr(app.pyperclip, "copy", copied.append)
     monkeypatch.setattr(app.time, "sleep", lambda _seconds: None)

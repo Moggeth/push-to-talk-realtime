@@ -25,6 +25,8 @@ def test_apply_punctuation_options_trims_spaces_before_newline():
 
 
 def test_apply_punctuation_options_keeps_terminal_punct():
+    for quoted in ('He said "Go!"', "She asked \u201cWhy?\u201d", "(Done.)"):
+        assert apply_punctuation_options(quoted, terminal_punct=True) == quoted
     text = "Already!"
     result = apply_punctuation_options(text, terminal_punct=True)
     assert result == "Already!"

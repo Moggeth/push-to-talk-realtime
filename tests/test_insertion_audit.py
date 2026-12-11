@@ -425,6 +425,7 @@ def test_two_real_output_preparations_survive_context_fallback(monkeypatch, scop
     monkeypatch.setattr(app, "try_insert_text_into_target", lambda *_: False)
     monkeypatch.setattr(app.time, "sleep", lambda _: None)
     clipboard, draft = [""], []
+    monkeypatch.setattr(app.pyperclip, "paste", lambda: clipboard[0])
     monkeypatch.setattr(app.pyperclip, "copy", lambda text: clipboard.__setitem__(0, text))
     monkeypatch.setattr(app, "send_paste_shortcut", lambda: draft.append(clipboard[0]))
     assert app._paste_text_unlocked("This is one sentence.", target)

@@ -171,17 +171,19 @@ def test_native_unicode_read_ignores_invalid_allocator_padding():
     clipboard.kernel.GlobalUnlock.assert_called_once_with(123)
 
 
-def test_late_clipboard_change_during_paste_delay_does_not_paste(monkeypatch):
+@pytest.mark.parametrize("bullet", [False, True])
+def test_late_clipboard_change_during_paste_delay_does_not_paste(monkeypatch, bullet):
     import push_to_talk_realtime as app
 
     monkeypatch.setattr(app, "state", app.SessionState())
     monkeypatch.setattr(app, "log", Mock())
     monkeypatch.setattr(app.pyperclip, "copy", Mock())
-    monkeypatch.setattr(app.pyperclip, "paste", Mock(side_effect=["- hello.\n", "new text"]))
+    reads = ["- hello.\n", "new text"] if bullet else ["new text"]
+    monkeypatch.setattr(app.pyperclip, "paste", Mock(side_effect=reads))
     monkeypatch.setattr(app, "add_bullet_html", Mock(return_value=True))
     send = Mock()
     monkeypatch.setattr(app, "send_paste_shortcut", send)
-    assert not app.paste_text("hello", bullet_mode=True)
+    assert not app.paste_text("hello", bullet_mode=bullet)
     send.assert_not_called()
 
 

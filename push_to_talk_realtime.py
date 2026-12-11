@@ -1589,8 +1589,8 @@ def _paste_text_unlocked(text: str, target: PasteTarget | None = None, *, bullet
         log("[Insertion] Focus changed before paste; transcript left on clipboard")
         return finish(False, "focus_changed")
     try:
-        if bullet_mode and pyperclip.paste() != prepared:
-            log("[Paste] Clipboard changed before bullet paste; output skipped.")
+        if pyperclip.paste() != prepared:
+            log("[Paste] Clipboard changed before paste; output skipped.")
             return finish(False, "clipboard_changed")
         send_paste_shortcut()
     except Exception as exc:  # pylint: disable=broad-except

@@ -311,7 +311,7 @@ def format_insertion(text: str, plan: InsertionPlan, standalone: str) -> str:
             cleaned = cleaned.rstrip("!?")
         elif continuation and cleaned.endswith(".") and not protected_terminal(cleaned):
             cleaned = cleaned[:-1]
-        match = re.match(r"([A-Za-z]+)(.*)", cleaned, re.DOTALL)
+        match = re.match(r"(\w+)(.*)", cleaned, re.DOTALL)
         replacement_start = re.match(r"([^\W\d_]+(?:['\u2019-][^\W\d_]+)*)(.*)", cleaned, re.DOTALL)
         if match and match[1].istitle() and match[1].lower() in COMMON_OPENERS:
             cleaned = match[1].lower() + match[2]
@@ -353,7 +353,8 @@ def format_insertion(text: str, plan: InsertionPlan, standalone: str) -> str:
             before
             and (not word_splice or context.selected_leading_space)
             and not before[-1].isspace()
-            and before[-1] not in '([{"\u201c\u2018/\u2014-'
+            and before[-1] not in "([{\u201c\u2018/\u2014-"
+            and (before[-1] != '"' or bool(re.search(r'[^\s(\[{\u2014]"$', before)))
         )
         and cleaned
         and (

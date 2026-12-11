@@ -355,7 +355,10 @@ Notes and tips
 - If you bind a mouse button through Logitech/G Hub, Razer Synapse, X-Mouse, or similar software, prefer `F13`-`F24`; those keys are usually unused by other apps.
 - System audio capture on Windows uses output loopback when possible, so Bluetooth headphones and other non-Realtek outputs can be captured directly. If loopback is unavailable, use a loopback-capable input such as `Stereo Mix`; if yours uses a different name, set `SYSTEM_AUDIO_DEVICE`.
 - On Linux, paste injection does not require the root-only `keyboard` package.
-  If simulated paste fails, the transcript still remains on the clipboard.
+  Before sending the paste shortcut, normal and bullet dictation check that
+  the clipboard text still matches the prepared output. If you copied something
+  else, the app skips the shortcut (`clipboard_changed`) and leaves your copy
+  alone. Recover the transcript from History.
 - On Ubuntu GNOME/Wayland, tray clicks and menus rely on the AppIndicator path.
   Keep `python3-gi` and `gir1.2-ayatanaappindicator3-0.1` installed; otherwise
   the fallback Xorg tray backend can show an icon but not a working menu.
