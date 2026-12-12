@@ -13,6 +13,45 @@ from cursor_indicator import (
 RED = (220, 53, 69, 255)
 
 
+def test_silk_hands_off_transcription_and_closes_from_the_rendered_extent():
+    animator = IndicatorAnimator()
+    job = JobView(7, expected_s=1)
+    busy = CursorIndicatorSnapshot(True, (255, 165, 0, 255), activity="transcribing", jobs=(job,))
+    animator.update(busy, 0)
+    prior = animator.update(busy, 0.8).frame
+    recording = CursorIndicatorSnapshot(True, RED, jobs=(job,))
+    new = animator.update(recording, 0.8)
+    outer = new.orbits[0]
+    assert outer.radius == prior.radius
+    assert outer.phase == pytest.approx((prior.arc_start + prior.arc_extent) % 360)
+    assert outer.extent == prior.arc_extent
+    assert new.opacity == 0
+    outer = animator.update(recording, 1.1).orbits[0]
+    done = replace(recording, jobs=(), terminals=(TerminalView(7, "success", 1.1),))
+    closing = animator.update(done, 1.1).orbits[0]
+    assert closing.extent == outer.extent
+    assert closing.phase == outer.phase
+    assert animator.update(done, 1.3).orbits[0].completion == 1
+
+
+def test_feedback_can_outlive_silk_without_restarting_the_ring():
+    animator = IndicatorAnimator()
+    animator.update(CursorIndicatorSnapshot(True, RED), 0)
+    idle = CursorIndicatorSnapshot(False, RED, label="Auto: insert")
+    animator.update(idle, 0.5)
+    visual = animator.update(idle, 1)
+    assert visual.visible and visual.opacity == 0
+    image = render_indicator_image(
+        visual.frame,
+        visual.color,
+        opacity=visual.opacity,
+        label=visual.label,
+        activity=visual.activity,
+    )
+    assert image.getbbox()[1] > 64
+    assert not animator.update(replace(idle, label=""), 3).visible
+
+
 def test_completion_does_not_change_recording_geometry():
     plain, overlap = IndicatorAnimator(), IndicatorAnimator()
     recording = CursorIndicatorSnapshot(True, RED)

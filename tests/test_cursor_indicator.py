@@ -29,7 +29,7 @@ def test_traveler_shares_track_centerline_as_radius_and_stroke_change():
         ring = RingPath(192.75, 191.25, radius, 4)
         for mode in ("raw", "tidy", "fun"):
             for thickness in (1.25, 3.8):
-                for processing in (False, True):
+                for estimated in (False, True):
                     image = Image.new("RGBA", (384, 384))
                     ring.traveler(
                         ImageDraw.Draw(image),
@@ -38,8 +38,7 @@ def test_traveler_shares_track_centerline_as_radius_and_stroke_change():
                         thickness,
                         MICROPHONE_COLOR,
                         mode,
-                        processing=processing,
-                        estimated=False,
+                        estimated=estimated,
                     )
                     y = round(ring.cy)
                     xs = [x for x in range(round(ring.cx), 384) if image.getpixel((x, y))[3]]
@@ -306,7 +305,7 @@ def test_entry_has_bounded_overshoot_then_settles_and_exact_extra_sweep():
     for i in range(14, 29):
         animator.update(recording, i / 100)
     assert math.isclose(animator.geometry_scale, 1.0)
-    assert math.isclose(animator.phase, (-90 + 190 * 0.28 + 26.6) % 360)
+    assert math.isclose(animator.phase, (-90 + 190 * 0.28 + 112) % 360)
 
 
 def test_audio_onset_jostles_once_and_settles_under_sustained_audio():

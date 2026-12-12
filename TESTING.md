@@ -1,6 +1,9 @@
 # Testing (Plain Language)
 
-Orbit renderer: a raster test measures traveler centerlines through entry,
+Silk: test_cursor_overlap.py checks radius, angle and estimated extent during
+handoff, completion from the last rendered arc and label-only feedback.
+Subtract consecutive entry sweeps before adding to phase: adding first caused
+roundoff drift on zero-time reversals. A raster test measures centerlines through entry,
 settled and outer-ring radii, with subpixel displacement and varying stroke
 widths. Run the cursor, overlap and transcription-progress tests together.
 
@@ -21,6 +24,12 @@ Context audit: `tests/test_insertion_boundaries.py` covers marker-only fields,
 joiners in words, indented lists, quoted replacements, protected abbreviations,
 and closing punctuation. Seven examples failed before the fixes. The examples
 are synthetic: they do not identify which character caused an earlier live failure.
+
+During Silk verification, test_full_queue_does_not_lose_shutdown_signal
+passed in the focused run but exceeded its five-second join in two full
+runs, including a fresh system temp directory. Moving out of OneDrive is
+not a reliable fix. Check the 512-sample per-row SQLite commit workload
+and worker state before inferring a lost shutdown signal.
 
 ## Paste and punctuation regressions
 
@@ -705,7 +714,7 @@ Threaded tray tests must isolate every worker started by `tray_setup` and stop i
 # Cursor Motion Verification
 
 2026-09-28 Opus motion refinement: `tests/test_cursor_indicator.py` verifies the
-5% entry overshoot, settling by 280 ms, exact 26.6-degree extra sweep, bounded
+5% entry overshoot, settling by 280 ms, exact 112-degree extra sweep, bounded
 single-onset jostle, sustained-input settling, silent/non-finite/threshold input,
 refresh-rate consistency at 60/120/144/240 Hz and high-audio clipping bounds.
 The offline preview also generates `output/cursor-entry-preview.png`.

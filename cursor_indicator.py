@@ -18,7 +18,7 @@ INDICATOR_SIZE = 96
 INDICATOR_TARGET_FPS = 120
 INDICATOR_IDLE_POLL_FPS = 30
 INDICATOR_SUPERSAMPLE_SCALE = 4
-TRACK_WIDTH = 1.25
+TRACK_WIDTH = 1.05
 INTRO_DURATION_S = 0.16
 OUTRO_DURATION_S = 0.2
 COLOR_RESPONSE_S = 0.025
@@ -34,9 +34,7 @@ class IndicatorFrame:
     arc_width: float
     center_dx: float = 0.0
     center_dy: float = 0.0
-    marker_scale: float = 1.0
-    marker_spin: float = 0.0
-    extent_gain: float = 1.0
+    completion: float = 0.0
     estimated: bool = False
 
 
@@ -71,6 +69,7 @@ class OrbitFrame:
     color: tuple[int, int, int, int] = (255, 165, 0, 255)
     mode: str = "raw"
     split: bool = False
+    completion: float = 0.0
     ticks: float = 0.0
     failed: bool = False
     drop: float = 0.0
@@ -116,13 +115,13 @@ class BackgroundOrbit:
         self.started_at = 0.0
         self.radius_from = 36.0
         self.known: dict[int, JobView] = {}
-        self.exits: list[tuple[TerminalView, float, JobView]] = []
+        self.exits: list[tuple[TerminalView, OrbitFrame]] = []
         self.was_active = False
         self.color = (255, 165, 0, 255)
         self.last_lead = None
         self.quiet_exit = None
 
-    def update(self, snapshot, now, primary_phase):
+    def update(self, snapshot, now, primary_phase, handoff=None):
         dt = 0.0 if self.last_at is None else min(0.1, max(0.0, now - self.last_at))
         self.last_at = now
         jobs = list(snapshot.jobs)
@@ -148,13 +147,18 @@ class BackgroundOrbit:
                 job is not None
                 and terminal.outcome in ("success", "error")
                 and now - terminal.at < 0.56
+                and self.last_lead is not None
             ):
-                self.exits.append((terminal, self.phase, job))
+                self.exits.append((terminal, self.last_lead))
         self.exits = [entry for entry in self.exits[-4:] if now - entry[0].at < 0.56]
         if background and not self.was_active:
             self.started_at = now
             self.phase = primary_phase
-            self.radius_from = 27.0
+            self.radius_from = handoff.radius if handoff else 23.0
+            self.extent_from = handoff.arc_extent if handoff else None
+            self.color = (
+                (220, 90, 235, 255) if background[0].phase == "rewriting" else (255, 165, 0, 255)
+            )
             self.quiet_exit = None
         self.was_active = bool(background)
         self.known = {job.job_id: job for job in background}
@@ -164,15 +168,18 @@ class BackgroundOrbit:
             estimated = job.progress(now)
             progress = min(1.0, max(0.0, (now - self.started_at) / 0.22))
             eased = 4 * progress**3 if progress < 0.5 else 1 - (-2 * progress + 2) ** 3 / 2
+            extent = 64 + 286 * estimated if estimated is not None else 160
+            if self.extent_from is not None:
+                extent = self.extent_from + (extent - self.extent_from) * eased
             target = (220, 90, 235, 255) if job.phase == "rewriting" else (255, 165, 0, 255)
             self.color = blend_color(self.color, target, 1 - math.exp(-dt / 0.04))
             frames.append(
                 OrbitFrame(
                     self.phase,
                     self.radius_from + (36 - self.radius_from) * eased,
-                    64 + 286 * estimated
-                    if estimated is not None
-                    else 64 + 6 * math.sin(math.tau * 0.4 * now),
+                    extent,
+                    width=2.65,
+                    opacity=1.0,
                     color=self.color,
                     mode=job.mode,
                     split=job.phase == "rewriting",
@@ -188,23 +195,28 @@ class BackgroundOrbit:
                 frames.append(replace(last, opacity=last.opacity * (1 - fade**2)))
             else:
                 self.quiet_exit = None
-        for terminal, phase, _job in self.exits:
+        for terminal, lead in self.exits:
+            phase = lead.phase
             age = max(0.0, now - terminal.at)
             if terminal.outcome == "success":
                 close = 1 - (1 - min(1.0, age / 0.18)) ** 3
                 expand = 1 - (1 - min(1.0, max(0.0, (age - 0.18) / 0.24))) ** 4
                 opacity = 1 - min(1.0, max(0.0, (age - 0.30) / 0.26)) ** 2
-                color = blend_color((255, 165, 0, 255), (80, 220, 135, 255), age / 0.14)
-                ticks = max(0.0, 1 - (age - 0.20) / 0.28) if age >= 0.20 else 0.0
+                color = blend_color(lead.color, (80, 220, 135, 255), age / 0.14)
+                ticks = math.sin(math.pi * min(1, age / 0.43)) ** 2
+                brake = min(age, 0.3)
                 frames.append(
                     OrbitFrame(
-                        phase + 120 * age,
-                        36 + 4.5 * expand,
-                        64 + 296 * close,
-                        1.8 + 1.2 * math.sin(math.pi * min(1, max(0, (age - 0.18) / 0.24))),
+                        phase + 432 * brake * (1 - brake / 0.6),
+                        lead.radius + 4.5 * expand,
+                        lead.extent,
+                        lead.width,
                         opacity,
                         color,
                         ticks=ticks,
+                        mode=lead.mode,
+                        estimated=lead.estimated,
+                        completion=close,
                     )
                 )
             else:
@@ -266,10 +278,12 @@ class IndicatorAnimator:
         self.current_color = (0, 0, 0, 0)
         self.current_speed = 1.0
         self.last_snapshot: CursorIndicatorSnapshot | None = None
+        self.last_frame: IndicatorFrame | None = None
         self.present = False
         self.target_visible = False
         self.audio_level = 0.0
         self.radius_offset = 0.0
+        self.last_extent = 110.0
         self.previous_mode = "raw"
         self.mode = "raw"
         self.mode_changed_at = 0.0
@@ -285,8 +299,22 @@ class IndicatorAnimator:
         self.last_onset_at = -math.inf
 
     def update(self, snapshot: CursorIndicatorSnapshot, now: float) -> IndicatorVisual:
-        orbits = self.background.update(snapshot, now, self.phase)
+        # Hand the existing ribbon to the outer lane before opening a new mic ring.
+        handoff = None
+        if (
+            snapshot.visible
+            and snapshot.activity == "recording"
+            and snapshot.jobs
+            and self.activity in ("transcribing", "rewriting")
+            and self.target_visible
+            and not self.background.was_active
+        ):
+            handoff = self.last_frame
+            self.present = self.target_visible = False
+        orbits = self.background.update(snapshot, now, self.phase, handoff)
         visual = self._update_primary(snapshot, now)
+        if not snapshot.visible and snapshot.label:
+            visual = replace(visual, visible=True, label=snapshot.label, activity="feedback")
         if snapshot.activity == "transcribing" and snapshot.jobs:
             progress = snapshot.jobs[-1].progress(now)
             if progress is not None:
@@ -300,6 +328,8 @@ class IndicatorAnimator:
                     estimated=True,
                 )
                 visual = replace(visual, frame=frame)
+        self.last_frame = visual.frame
+        self.last_extent = visual.frame.arc_extent
         return replace(visual, visible=visual.visible or bool(orbits), orbits=orbits)
 
     def _update_primary(self, snapshot: CursorIndicatorSnapshot, now: float) -> IndicatorVisual:
@@ -322,7 +352,7 @@ class IndicatorAnimator:
                 self.activity_started_at = now
                 self.geometry_scale = 0.08
                 self.opacity = 0.0
-                self.geometry_scale = 0.5
+                self.last_extent = 110.0
                 self.impulses.clear()
                 self.jostle_armed = True
                 self.last_onset_at = -math.inf
@@ -369,16 +399,11 @@ class IndicatorAnimator:
         age = max(0.0, now - self.cycle_started_at)
 
         def entry_sweep(t: float) -> float:
-            return 26.6 * (1.0 - (1.0 - min(1.0, max(0.0, t / 0.28))) ** 4)
+            return 112.0 * (1.0 - (1.0 - min(1.0, max(0.0, t / 0.28))) ** 4)
 
-        self.phase = (
-            self.phase
-            + BASE_ROTATION_DEG_S * travel
-            + entry_sweep(age)
-            - entry_sweep(
-                max(0.0, (previous_at if previous_at is not None else now) - self.cycle_started_at)
-            )
-        ) % 360.0
+        previous_age = (previous_at if previous_at is not None else now) - self.cycle_started_at
+        sweep = entry_sweep(age) - entry_sweep(previous_age)
+        self.phase = (self.phase + BASE_ROTATION_DEG_S * travel + sweep) % 360.0
 
         if self.target_visible:
             progress = min(1.0, max(0.0, (now - self.intro_started_at) / INTRO_DURATION_S))
@@ -387,7 +412,7 @@ class IndicatorAnimator:
             opacity = self.transition_opacity + (1.0 - self.transition_opacity) * eased
             if self.fresh_intro:
                 if age < 0.13:
-                    geometry_scale = 0.5 + 0.55 * (1.0 - (1.0 - age / 0.13) ** 3)
+                    geometry_scale = 0.08 + 0.97 * (1.0 - (1.0 - age / 0.13) ** 3)
                 else:
                     settle = min(1.0, (age - 0.13) / 0.15)
                     geometry_scale = 1.025 + 0.025 * math.cos(math.pi * settle)
@@ -399,7 +424,7 @@ class IndicatorAnimator:
                 self.last_snapshot = None
                 return self._hidden_visual()
             geometry_scale = self.transition_scale * (1.0 - progress**3)
-            opacity = self.transition_opacity * (1.0 - progress)
+            opacity = self.transition_opacity * (1.0 - progress**2 * (3 - 2 * progress))
 
         # Reversals begin at the last displayed envelope, including partial entry/exit.
         self.geometry_scale = geometry_scale
@@ -443,7 +468,18 @@ class IndicatorAnimator:
             else 0.0
         )
         extent_gain = 1.0 - 0.65 * (1.0 - min(1.0, age / 0.22)) ** 3
-        extent = (base_frame.arc_extent + 16.0 * self.audio_level) * extent_gain
+        target_extent = (
+            160
+            if effective_snapshot.activity in ("transcribing", "rewriting")
+            else 110 + 21 * self.audio_level
+        )
+        extent = (
+            self.last_extent + (target_extent * extent_gain - self.last_extent) * speed_progress
+        )
+        completion = 0.0
+        if effective_snapshot.activity == "success":
+            extent = self.last_extent
+            completion = 1 - (1 - min(1, terminal_age / 0.24)) ** 3
         frame = IndicatorFrame(
             radius=min(
                 31.0,
@@ -466,9 +502,7 @@ class IndicatorAnimator:
             ),
             center_dx=dx * offset_scale * geometry_scale,
             center_dy=dy * offset_scale * geometry_scale,
-            marker_scale=1.0 + 0.15 * math.sin(math.pi * min(1.0, age / 0.28)),
-            marker_spin=90.0 * (1.0 - min(1.0, age / 0.28)) ** 3,
-            extent_gain=extent_gain,
+            completion=completion,
         )
         return IndicatorVisual(
             True,
@@ -517,67 +551,95 @@ class RingPath:
         )
         draw.arc(bounds, start=start, end=start + extent, fill=fill, width=width)
 
-    def traveler(self, draw, head, extent, thickness, fill, mode, *, processing, estimated):
-        if mode == "tidy" and processing and not estimated:
-            for offset in (0, 120, 240):
-                self.stroke(draw, head + offset - min(46, extent), min(46, extent), thickness, fill)
-        elif mode == "fun" and not estimated:
-            for i in range(6):
-                segment = extent / 6
-                self.stroke(
-                    draw,
-                    head - (i + 1) * segment,
-                    max(1, segment - 1.8),
-                    thickness * (1 - i * 0.12),
-                    (*fill[:3], round(fill[3] * (1 - i * 0.12))),
-                )
+    def traveler(self, draw, head, extent, thickness, fill, mode, *, estimated, completion=0.0):
+        if not fill[3] or self.radius <= 0:
+            return
+        if mode == "tidy" and not estimated:
+            extent *= 0.46
+        # Sample both edges at equal radial offsets. Adjacent facets share
+        # vertices so the taper never jumps lanes or opens a seam.
+        span = extent + (360 - extent) * completion
+        steps = max(32, math.ceil(span / 4))
+        radius = self.radius * self.scale
+        size = min(1, self.radius / 22) * self.scale
+        width = thickness * size
+        previous_edge = None
+        for i in range(steps + 1):
+            p = i / steps
+            angle = math.radians(head - span * (1 - p))
+            x, y = math.cos(angle), math.sin(angle)
+            half = width * (0.2 + 0.8 * p * p * (3 - 2 * p)) * 0.5
+            half += (size * 0.91 - half) * completion
+            a = (self.cx + x * (radius - half), self.cy + y * (radius - half))
+            b = (self.cx + x * (radius + half), self.cy + y * (radius + half))
+            if previous_edge is not None:
+                shine = max(0, (p - 0.81) / 0.19)
+                shine = 0.73 * shine * shine * (3 - 2 * shine) * (1 - completion)
+                alpha = 0.38 + 0.62 * (completion + (1 - completion) * p**1.25)
+                tint = (*(round(v + (255 - v) * shine) for v in fill[:3]), round(fill[3] * alpha))
+                draw.polygon((*previous_edge, b, a), fill=tint)
+            previous_edge = a, b
+        cx, cy = self.cx + x * radius, self.cy + y * radius
+        draw.ellipse((cx - half, cy - half, cx + half, cy + half), fill=tint)
+        if mode not in ("tidy", "fun") or completion >= 1:
+            return
+        accent = (*fill[:3], round(fill[3] * (1 - completion)))
+        if mode == "tidy":
+            if not estimated:
+                for i in range(3):
+                    self.stroke(
+                        draw,
+                        head - extent - 22 - i * 22,
+                        11,
+                        2,
+                        (*fill[:3], round(accent[3] * (0.95 - 0.18 * i))),
+                    )
+            r = 2.45 * size
+            draw.polygon([(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)], fill=accent)
         else:
-            self.stroke(draw, head - extent, extent, thickness, fill)
-        highlight = (*(round(v + (255 - v) * 0.52) for v in fill[:3]), fill[3])
-        tip = min(9, extent)
-        self.stroke(draw, head - tip, tip, thickness, highlight)
+            for i in range(3):
+                angle = math.radians(head + 19 + 14 * i)
+                cx, cy = self.cx + radius * math.cos(angle), self.cy + radius * math.sin(angle)
+                r = (2.6 - 0.45 * i) * size
+                points = []
+                for j in range(8):
+                    theta = angle + j * math.pi / 4
+                    length = r if j % 2 == 0 else r * 0.29
+                    points.append((cx + length * math.cos(theta), cy + length * math.sin(theta)))
+                draw.polygon(points, fill=accent)
 
 
 def draw_background_orbit(draw, orbit: OrbitFrame, center: float, scale: int):
     cy = center + orbit.drop * scale
     ring = RingPath(center, cy, orbit.radius, scale)
     fill = (*orbit.color[:3], round(255 * orbit.opacity))
-    if not orbit.ticks and not orbit.failed:
-        ring.stroke(draw, 0, 360, 0.8, (*orbit.color[:3], round(70 * orbit.opacity)))
-    count = 3 if orbit.failed else 2 if orbit.split else 1
-    gap = 10 if orbit.failed else 8 if orbit.split else 0
-    part = (orbit.extent - gap * (count - 1)) / count
-    for index in range(count):
-        start = orbit.phase - orbit.extent + index * (part + gap)
-        if count == 1 and not orbit.ticks and orbit.extent < 359:
-            ring.traveler(
+    if not orbit.failed:
+        ring.stroke(draw, 0, 360, TRACK_WIDTH, (*orbit.color[:3], round(97 * orbit.opacity)))
+        ring.traveler(
+            draw,
+            orbit.phase,
+            orbit.extent,
+            orbit.width,
+            fill,
+            orbit.mode,
+            estimated=orbit.estimated,
+            completion=orbit.completion,
+        )
+    else:
+        for i in range(3):
+            ring.stroke(
                 draw,
-                orbit.phase,
-                part,
+                orbit.phase - orbit.extent + i * (orbit.extent + 10) / 3,
+                (orbit.extent - 20) / 3,
                 orbit.width,
                 fill,
-                orbit.mode,
-                processing=True,
-                estimated=orbit.estimated,
             )
-        else:
-            ring.stroke(draw, start, part, orbit.width, fill)
 
     def point(angle, r):
         return center + math.cos(math.radians(angle)) * r * scale, cy + math.sin(
             math.radians(angle)
         ) * r * scale
 
-    if orbit.mode in ("tidy", "fun"):
-        x, y = point(orbit.phase, orbit.radius)
-        r = (2.2 if orbit.mode == "tidy" else 2.6) * scale
-        points = []
-        count = 4 if orbit.mode == "tidy" else 8
-        for index in range(count):
-            angle = math.radians(index * 360 / count - 90)
-            length = r if count == 4 or index % 2 == 0 else r * 0.3
-            points.append((x + math.cos(angle) * length, y + math.sin(angle) * length))
-        draw.polygon(points, fill=fill)
     for index in range(min(3, orbit.queued)):
         x, y = point(orbit.phase - orbit.extent - 16 - 14 * index, orbit.radius)
         r = 1.3 * scale
@@ -587,8 +649,8 @@ def draw_background_orbit(draw, orbit: OrbitFrame, center: float, scale: int):
     if orbit.ticks:
         for index in range(8):
             # Retain the completion's orientation while the active traveler continues.
-            angle = index * 45
-            inner = 42 - 4 * orbit.ticks
+            angle = orbit.phase + index * 45
+            inner = orbit.radius + 1
             draw.line(
                 (point(angle, inner), point(angle, inner + 3 * orbit.ticks)),
                 fill=fill,
@@ -630,68 +692,27 @@ def render_indicator_image(
     center = render_size / 2
     cx = center + frame.center_dx * scale
     cy = center + frame.center_dy * scale
-    radius = frame.radius * scale
     ring = RingPath(cx, cy, frame.radius, scale)
     image = Image.new("RGBA", (render_size, render_size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     for orbit in orbits:
         draw_background_orbit(draw, orbit, center, scale)
     alpha_scale = min(1.0, max(0.0, opacity))
-    track_rgb = muted_color(color)[:3]
-    ring.stroke(draw, 0, 360, TRACK_WIDTH, (*track_rgb, round(178 * alpha_scale)))
-    extent = (
-        frame.arc_extent
-        if frame.estimated
-        else min(
+    if alpha_scale and frame.radius > 0:
+        ring.stroke(draw, 0, 360, TRACK_WIDTH, (*color[:3], round(97 * alpha_scale)))
+        ring.traveler(
+            draw,
+            frame.arc_start + frame.arc_extent,
             frame.arc_extent,
-            (42.0 if mode == "tidy" else 62.0 if mode == "fun" else 38.0) * frame.extent_gain,
+            frame.arc_width,
+            (*color[:3], round(color[3] * alpha_scale)),
+            mode,
+            estimated=frame.estimated,
+            completion=frame.completion,
         )
-    )
-    end_angle = frame.arc_start + frame.arc_extent
-    fill = (*color[:3], round(color[3] * alpha_scale))
-    ring.traveler(
-        draw,
-        end_angle,
-        extent,
-        frame.arc_width,
-        fill,
-        mode,
-        processing=activity == "transcribing",
-        estimated=frame.estimated,
-    )
-    if mode in ("tidy", "fun"):
-
-        def point(angle, distance):
-            radians = math.radians(angle)
-            return (cx + math.cos(radians) * distance, cy + math.sin(radians) * distance)
-
-        x, y = point(end_angle, radius)
-        marker = min(1.0, frame.radius / 25.0) * frame.marker_scale * scale
-        fill = (*color[:3], round(255 * alpha_scale))
-        if mode == "tidy":
-            if activity == "recording":
-                for index in range(8):
-                    angle = index * 45
-                    draw.line(
-                        [point(angle, radius), point(angle, radius + 2.2 * marker)],
-                        fill=(*color[:3], round(170 * alpha_scale)),
-                        width=max(1, scale),
-                    )
-            r = 3.2 * marker
-            draw.polygon([(x, y - r), (x + r, y), (x, y + r), (x - r, y)], fill=fill)
-        else:
-            r = (4.0 + (frame.arc_width - 2.6) * 1.8) * marker
-            points = []
-            for index in range(8):
-                angle = math.radians(index * 45 - 90 + frame.marker_spin)
-                length = r if index % 2 == 0 else r * 0.3
-                points.append((x + math.cos(angle) * length, y + math.sin(angle) * length))
-            draw.polygon(points, fill=fill)
-            for offset, dot in ((-22, 1.5), (-40, 0.9)):
-                dx, dy = point(end_angle + offset, radius)
-                dr = dot * marker
-                draw.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=fill)
     if label:
+        if activity == "feedback":
+            alpha_scale = 1.0
         font = indicator_label_font(scale, label, size)
         draw.text(
             (center, render_size - (12 if bullet_mode else 5) * scale),
@@ -714,8 +735,14 @@ def render_indicator_image(
                 outline=(24, 24, 24, round(220 * alpha_scale)),
                 width=scale,
             )
-    if activity == "rewriting" and radius > 5 * scale:
-        ring.stroke(draw, end_angle + 150, 50, 1, (*color[:3], round(150 * alpha_scale)))
+    if activity == "rewriting" and frame.radius > 5:
+        ring.stroke(
+            draw,
+            frame.arc_start + frame.arc_extent + 100,
+            50,
+            1,
+            (*color[:3], round(150 * alpha_scale)),
+        )
     elif activity == "error":
         # A stationary central warning is distinguishable without relying on color.
         draw.line(

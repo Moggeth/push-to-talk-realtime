@@ -1,11 +1,11 @@
 Push-to-talk Transcription
 ==========================
 
-The live Windows cursor uses Motion Studio's Orbit design: a compact traveler
-on the listening ring and a separate outer processing track during overlap.
-Tidy adds index marks and three arcs during indeterminate transcription; Fun
-uses a tapered comet. Estimated progress stays a continuous arc. Tracks, arcs
-and highlights share a centerline even during speech pulses and retraction.
+The live Windows cursor uses Silk: a tapered ribbon with a bright tip that
+stays on the listening ring as it responds to speech. Transcription moves
+to the outer ring when you start another recording. Tidy adds a diamond
+and trailing dashes; Fun adds three stars. Estimated progress remains a
+continuous arc. The insertion label can stay visible after the ring closes.
 Use tray **Restart** to load a renderer update.
 
 **Slow short dictations:** run `python latency_report.py` for typical and p95

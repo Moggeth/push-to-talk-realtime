@@ -681,7 +681,7 @@ def cursor_indicator_snapshot() -> CursorIndicatorSnapshot:
         feedback = state.insertion_feedback
         feedback_age = time.monotonic() - state.insertion_feedback_at
     if feedback and feedback_age < 2.5:
-        snapshot = replace(snapshot, visible=True, label=feedback)
+        snapshot = replace(snapshot, label=feedback)
     if jobs and snapshot.activity in ("transcribing", "rewriting"):
         job = jobs[-1]
         rewriting = job.phase == "rewriting"
