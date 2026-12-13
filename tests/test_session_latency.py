@@ -6,16 +6,22 @@ import numpy as np
 import pytest
 
 import session_latency as latency
+from capture_audio import CaptureBuffer
 from latency_report import recent, report
 from runtime_diagnostics import safe_fields
 
 
-def test_audio_summary_is_bounded_and_correct_for_min_int_and_empty():
+@pytest.mark.parametrize("live", [False, True])
+def test_audio_summary_is_bounded_and_correct_for_min_int_and_empty(live):
     zero = np.zeros(160, dtype=np.int16)
-    assert latency.audio_summary([], 16000, 0.01) == {"audio_chunks": 0}
-    assert latency.audio_summary([zero], 16000, 0.01)["digital_silence"]
-    chunks = [zero] * 65 + [np.full(160, -32768, dtype=np.int16), zero[:0]]
-    summary = latency.audio_summary(chunks, 16000, 0.01)
+    capture = CaptureBuffer(live=live, threshold=0.01)
+    assert capture.summary(16000) == {"audio_chunks": 0}
+    capture.append(zero)
+    assert capture.summary(16000)["digital_silence"]
+    capture.extend([zero] * 64 + [np.full(160, -32768, dtype=np.int16), zero[:0]])
+    summary = capture.summary(16000)
+    assert capture.samples == 66 * 160
+    assert len(capture.chunks) == (0 if live else 66)
     assert summary["audio_peak"] == 1
     assert summary["audio_rms"] == pytest.approx(1 / 66**0.5)
     assert summary["active_audio_ms"] == 10

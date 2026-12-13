@@ -74,7 +74,6 @@ NUMBERS = {
     "audio_peak",
     "audio_rms",
     "active_audio_ms",
-    "audio_scan_ms",
     "dropped_chunks",
     "client_lock_ms",
     "client_import_ms",

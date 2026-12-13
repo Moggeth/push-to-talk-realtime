@@ -34,6 +34,21 @@ def test_dependency_error_releases_pending_start(state, monkeypatch):
     assert not state.is_listening
 
 
+def test_hotkey_release_wakes_monitor_and_next_recording_resets_signal(state):
+    tokens = ("F13",)
+    active = app.activate_session(app.MODE_DICTATION, "F13", "keyboard", tokens, "Default")
+    assert not state.capture_wake.is_set()
+    key = Mock()
+    key.name = "f13"
+    app.on_release(key)
+    assert state.capture_wake.is_set()
+    app.finish_capture_session(active.session_id)
+    app.activate_session(app.MODE_DICTATION, "F13", "keyboard", tokens, "Default")
+    assert not state.capture_wake.is_set()
+    app.request_shutdown()
+    assert state.capture_wake.is_set()
+
+
 @pytest.mark.parametrize("stage", ["build", "start"])
 def test_recorder_preparation_exception_releases_capture_and_output(state, monkeypatch, stage):
     recorder = Mock()
@@ -65,7 +80,7 @@ def test_capture_monitor_exits_without_a_key_release(state, monkeypatch, reason)
     sleep = Mock(side_effect=[None, AssertionError("monitor did not exit")])
     monkeypatch.setattr(app.time, "sleep", sleep)
     app.monitor_active_session(1)
-    sleep.assert_called_once()
+    sleep.assert_not_called()
 
 
 def test_shutdown_stops_capture_without_sending_transcription(state, monkeypatch):

@@ -32,6 +32,7 @@ from usage_tracking import UsageMeter, UsageStore, usage_path
 from transcription_progress import TimingEstimator
 import session_latency
 from output_order import OutputOrder
+from capture_audio import CaptureBuffer, RealtimeAudioBuffer, float_audio_block_to_pcm
 from mouse_gestures import GestureMonitor
 from rich_clipboard import add_bullet_html
 from insertion_formatting import (
@@ -472,6 +473,7 @@ class SessionState:
     pending_start_stop_requested: bool = False
     pending_start_requested_at: float = 0.0
     should_stop: bool = False
+    capture_wake: threading.Event = field(default_factory=threading.Event)
     transcript_final: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock)
     output_order: OutputOrder = field(default_factory=OutputOrder)
@@ -1709,6 +1711,7 @@ def wait_for_output_turn(session_id: int) -> bool:
 
 def request_shutdown() -> None:
     shutdown_event.set()
+    state.capture_wake.set()
     state.output_order.wake()
 
 
@@ -2240,7 +2243,7 @@ class AudioRecorder:
     def __init__(
         self,
         device_index: int | None,
-        buffer: list,
+        buffer: CaptureBuffer,
         buffer_lock: threading.Lock,
         on_chunk: Callable[[np.ndarray], None] | None = None,
     ):
@@ -2283,20 +2286,10 @@ class AudioRecorder:
             self.stream = None
 
 
-def float_audio_block_to_pcm(indata) -> tuple[np.ndarray, float]:
-    samples = np.asarray(indata)
-    if samples.size == 0:
-        return np.array([], dtype=np.int16), 0.0
-    mono = samples if samples.ndim == 1 else samples[:, 0]
-    pcm = np.clip(mono.astype(np.float32, copy=False), -1.0, 1.0)
-    rms = float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0
-    return (pcm * 32767.0).astype(np.int16), rms
-
-
 def append_pcm_audio_block(
     pcm_i16: np.ndarray,
     rms: float,
-    buffer: list,
+    buffer: CaptureBuffer,
     buffer_lock: threading.Lock,
     on_chunk: Callable[[np.ndarray], None] | None = None,
 ) -> None:
@@ -2310,17 +2303,17 @@ def append_pcm_audio_block(
         if state.is_listening and state.active_first_audio_at <= 0:
             state.active_first_audio_at = now
     with buffer_lock:
-        buffer.append(pcm_i16.copy())
+        buffer.append(pcm_i16)
     if on_chunk is not None:
         try:
-            on_chunk(pcm_i16.copy())
+            on_chunk(pcm_i16)
         except Exception:  # pylint: disable=broad-except
             return
 
 
 def append_float_audio_block(
     indata,
-    buffer: list,
+    buffer: CaptureBuffer,
     buffer_lock: threading.Lock,
     on_chunk: Callable[[np.ndarray], None] | None = None,
 ) -> None:
@@ -2337,7 +2330,7 @@ class WarmMicrophoneCapture:
         self.stream: Any = None
         self.device_index: int | None = None
         self.active_token: object | None = None
-        self.active_buffer: list | None = None
+        self.active_buffer: CaptureBuffer | None = None
         self.active_buffer_lock: threading.Lock | None = None
         self.active_on_chunk: Callable[[np.ndarray], None] | None = None
         self.last_callback_at = 0.0
@@ -2352,7 +2345,7 @@ class WarmMicrophoneCapture:
         with self.lock:
             self.last_callback_at = time.monotonic()
             if self.active_token is None:
-                self.pre_roll.append(pcm_i16.copy())
+                self.pre_roll.append(pcm_i16)
                 return
             buffer = self.active_buffer
             buffer_lock = self.active_buffer_lock
@@ -2437,7 +2430,7 @@ class WarmMicrophoneCapture:
     def attach(
         self,
         device_index: int | None,
-        buffer: list,
+        buffer: CaptureBuffer,
         buffer_lock: threading.Lock,
         on_chunk: Callable[[np.ndarray], None] | None,
     ) -> tuple[object, int]:
@@ -2447,7 +2440,7 @@ class WarmMicrophoneCapture:
                 raise RuntimeError("warm microphone stream is not ready")
             if self.active_token is not None:
                 raise RuntimeError("warm microphone stream is already in use")
-            pre_roll_chunks = [chunk.copy() for chunk in self.pre_roll]
+            pre_roll_chunks = list(self.pre_roll)
             self.pre_roll.clear()
             self.active_token = token
             self.active_buffer = buffer
@@ -2457,7 +2450,7 @@ class WarmMicrophoneCapture:
                 buffer.extend(pre_roll_chunks)
             if on_chunk is not None:
                 for chunk in pre_roll_chunks:
-                    on_chunk(chunk.copy())
+                    on_chunk(chunk)
         return token, sum(len(chunk) for chunk in pre_roll_chunks)
 
     def detach(self, token: object | None) -> None:
@@ -2475,7 +2468,7 @@ class WarmMicrophoneRecorder:
     def __init__(
         self,
         device_index: int | None,
-        buffer: list,
+        buffer: CaptureBuffer,
         buffer_lock: threading.Lock,
         on_chunk: Callable[[np.ndarray], None] | None = None,
     ) -> None:
@@ -2506,7 +2499,7 @@ class SystemAudioLoopbackRecorder:
     def __init__(
         self,
         output_descriptor: str,
-        buffer: list,
+        buffer: CaptureBuffer,
         buffer_lock: threading.Lock,
         on_chunk: Callable[[np.ndarray], None] | None = None,
     ):
@@ -2614,7 +2607,7 @@ def build_session_recorder(
     audio_source: str,
     device_index: int | None,
     device_label: str,
-    buffer: list,
+    buffer: CaptureBuffer,
     buffer_lock: threading.Lock,
     on_chunk: Callable[[np.ndarray], None] | None = None,
 ) -> tuple[AudioRecorder | WarmMicrophoneRecorder | SystemAudioLoopbackRecorder, int]:
@@ -2865,6 +2858,7 @@ def activate_session(
             and state.live_finalizing_session_count == state.transcribing_session_count
         )
         state.should_stop = stop_requested_during_start
+        state.capture_wake.clear()
         state.transcript_final = ""
         state.muted_warning = False
         state.last_audio_time = time.monotonic()
@@ -2900,7 +2894,6 @@ def abort_session(session_id: int) -> None:
 
 def monitor_active_session(session_id: int) -> None:
     while True:
-        time.sleep(0.02)
         with state.lock:
             should_stop = (
                 shutdown_event.is_set()
@@ -2913,18 +2906,18 @@ def monitor_active_session(session_id: int) -> None:
             muted_warning = state.muted_warning
         if should_stop:
             return
-        if not monitor_enabled:
-            continue
         idle_s = time.monotonic() - last_audio_time
-        if idle_s >= MUTE_WARNING_AFTER_S and not muted_warning:
+        if monitor_enabled and idle_s >= MUTE_WARNING_AFTER_S and not muted_warning:
             with state.lock:
                 state.muted_warning = True
             log("[Audio] You may be muted or too quiet.")
             update_tray_status("mute warning")
-        elif idle_s < MUTE_WARNING_AFTER_S and muted_warning:
+        elif monitor_enabled and idle_s < MUTE_WARNING_AFTER_S and muted_warning:
             with state.lock:
                 state.muted_warning = False
             update_tray_status("audio resumed")
+        if state.capture_wake.wait(0.1):
+            return
 
 
 def finish_capture_session(session_id: int) -> CaptureTimestamps:
@@ -2966,26 +2959,6 @@ class TranscriptionOutcome:
     insertion_mode: str | None = None
 
 
-class RealtimeAudioBuffer:
-    def __init__(self, max_chunks: int = REALTIME_AUDIO_QUEUE_MAX_CHUNKS) -> None:
-        self.queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max_chunks)
-        self.dropped_chunks = 0
-        self.lock = threading.Lock()
-
-    def put(self, chunk: np.ndarray) -> bool:
-        try:
-            self.queue.put_nowait(chunk)
-            return True
-        except queue.Full:
-            with self.lock:
-                self.dropped_chunks += 1
-            return False
-
-    def drop_count(self) -> int:
-        with self.lock:
-            return self.dropped_chunks
-
-
 def cancel_realtime_worker(
     worker: threading.Thread | None,
     stop_event: threading.Event | None,
@@ -3020,8 +2993,11 @@ def finalize_session_transcription(
     rewrite_instructions: str | None = None,
     session_id: int | None = None,
     rewrite_mode: str = "raw",
+    capture_samples: int | None = None,
 ) -> TranscriptionOutcome:
-    audio_duration_s = sum(len(chunk) for chunk in chunks) / SAMPLE_RATE if chunks else 0.0
+    audio_duration_s = (
+        capture_samples if capture_samples is not None else sum(len(chunk) for chunk in chunks)
+    ) / SAMPLE_RATE
     timing_key = (
         f"{transcription_engine}:{LIVE_TRANSCRIBE_MODEL}"
         if transcription_engine == TRANSCRIPTION_ENGINE_LIVE
@@ -3326,14 +3302,7 @@ def start_listening(
         session_latency.mark(session_result="prepare_failed")
         log("[Session] Preparation failed; ready for the next recording:", exc)
         return
-    if paste_target is not None:
-        log(
-            "[Paste] Remembered target "
-            f"hwnd={paste_target.focus_hwnd} class={paste_target.focus_class_name!r}."
-        )
-
     label_text = device_label or DEFAULT_DEVICE_LABEL
-    record_buffer: list[np.ndarray] = []
     buffer_lock = threading.Lock()
     active_session = activate_session(
         mode,
@@ -3347,7 +3316,6 @@ def start_listening(
         return
     session_id = active_session.session_id
     audio_source = active_session.audio_source
-    update_tray_status("session started")
 
     with state.lock:
         toggle_mode = state.toggle_mode_enabled
@@ -3370,6 +3338,7 @@ def start_listening(
     label = "Dictate" if mode == MODE_DICTATION else "Log"
     action = "Tap" if toggle_mode else "Hold"
     use_realtime_streaming = transcription_engine == TRANSCRIPTION_ENGINE_LIVE
+    record_buffer = CaptureBuffer(live=use_realtime_streaming, threshold=MUTE_RMS_THRESHOLD)
     realtime_worker: threading.Thread | None = None
     realtime_audio_buffer: RealtimeAudioBuffer | None = None
     realtime_stop_event: threading.Event | None = None
@@ -3378,7 +3347,7 @@ def start_listening(
 
     on_audio_chunk: Callable[[np.ndarray], None] | None = None
     if use_realtime_streaming:
-        realtime_audio_buffer = RealtimeAudioBuffer()
+        realtime_audio_buffer = RealtimeAudioBuffer(REALTIME_AUDIO_QUEUE_MAX_CHUNKS)
         realtime_stop_event = threading.Event()
         realtime_cancel_event = threading.Event()
 
@@ -3399,9 +3368,7 @@ def start_listening(
 
         realtime_worker = threading.Thread(target=run_realtime_stream, daemon=True)
 
-        def on_audio_chunk(chunk: np.ndarray) -> None:
-            assert realtime_audio_buffer is not None
-            realtime_audio_buffer.put(chunk)
+        on_audio_chunk = realtime_audio_buffer.put
 
     recorder = None
     try:
@@ -3505,12 +3472,9 @@ def start_listening(
             f"({BLOCK_DUR_S * 1000:.0f} ms each)."
         )
     with buffer_lock:
-        # Capture is stopped; chunks are immutable from here, so avoid duplicating PCM.
-        chunks = record_buffer.copy()
-    with suppress(Exception), session_latency.stage("audio_scan_ms"):
-        session_latency.mark(
-            **session_latency.audio_summary(chunks, SAMPLE_RATE, MUTE_RMS_THRESHOLD)
-        )
+        chunks = record_buffer.chunks.copy()
+        capture_samples = record_buffer.samples
+        session_latency.mark(**record_buffer.summary(SAMPLE_RATE))
     post_processing_enabled = capture_timestamps.rewrite_mode != "raw"
     if capture_timestamps.rewrite_mode == "fun":
         post_process_instruction_profile = "fun"
@@ -3526,6 +3490,7 @@ def start_listening(
         session_id=session_id,
         rewrite_mode=capture_timestamps.rewrite_mode,
         chunks=chunks,
+        capture_samples=capture_samples,
         mode=mode,
         audio_source=audio_source,
         transcription_engine=transcription_engine,
@@ -3647,6 +3612,7 @@ def on_press(key):
                 and state.pressed_keys == set(state.active_stop_hotkey_tokens)
             ):
                 state.should_stop = True
+                state.capture_wake.set()
             return
         if state.session_start_pending:
             return
@@ -3767,6 +3733,7 @@ def on_release(key):
             and key_name in state.active_stop_hotkey_tokens
         ):
             state.should_stop = True
+            state.capture_wake.set()
         state.pressed_keys.discard(key_name)
         if is_shift_key_name(key_name):
             state.shift_keys_down.discard(key_name)

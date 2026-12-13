@@ -1,5 +1,10 @@
 # Testing (Plain Language)
 
+Capture: verify the release wake-up clears between sessions, PCM duration
+and RMS match in live and recorded modes, live retains no second PCM list,
+and WAV bytes match the original signed samples. Use a synthetic consumer
+when measuring buffer allocations; this excludes network and device buffers.
+
 Editor helper: a local no-target IPC probe measured 626 ms on cold start
 versus 31 ms warm with polling. A helper started only at paste could exceed
 the 250 ms budget on every retry. Prewarm after capture starts, dispatch

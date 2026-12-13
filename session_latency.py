@@ -105,35 +105,6 @@ def first(**metadata):
             fields.setdefault(key, value)
 
 
-def audio_summary(chunks, sample_rate, threshold):
-    """Measure PCM16 in bounded batches after capture, never in the callback."""
-    import numpy as np
-
-    samples = active = peak = 0
-    power = 0.0
-    for i in range(0, len(chunks), 64):
-        batch = chunks[i : i + 64]
-        sizes = np.array([c.size for c in batch if c.size])
-        if not sizes.size:
-            continue
-        pcm = np.concatenate(batch, axis=None).astype(np.float32)
-        samples += pcm.size
-        peak = max(peak, float(np.max(np.abs(pcm))))
-        pcm /= 32768
-        energies = np.add.reduceat(pcm * pcm, np.cumsum(sizes) - sizes, dtype=np.float64)
-        power += float(energies.sum())
-        active += int(sizes[energies >= sizes * threshold**2].sum())
-    result = {"audio_chunks": len(chunks)}
-    if samples:
-        result.update(
-            audio_peak=round(peak / 32768, 6),
-            audio_rms=round((power / samples) ** 0.5, 7),
-            digital_silence=peak == 0,
-            active_audio_ms=round(active * 1000 / sample_rate, 1),
-        )
-    return result
-
-
 @contextmanager
 def stage(key):
     fields = _active.get()

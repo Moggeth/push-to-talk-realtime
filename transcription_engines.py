@@ -55,7 +55,7 @@ def transcribe_recording(
             wav_file.setnchannels(config.channels)
             wav_file.setsampwidth(2)
             wav_file.setframerate(config.sample_rate)
-            wav_file.writeframes(pcm.tobytes())
+            wav_file.writeframes(memoryview(pcm))
     wav_bytes.seek(0)
     wav_bytes.name = "recording.wav"
     request: dict[str, Any] = {

@@ -139,6 +139,8 @@ def test_live_session_honors_explicit_cancellation():
 
 
 def test_recorded_transcription_sends_gpt_transcribe_model(monkeypatch):
+    import wave
+
     calls: list[dict] = []
 
     class FakeTranscriptions:
@@ -159,3 +161,6 @@ def test_recorded_transcription_sends_gpt_transcribe_model(monkeypatch):
     assert text == "Daily workhorse"
     assert calls[0]["model"] == "gpt-transcribe"
     assert calls[0]["response_format"] == "json"
+    with wave.open(calls[0]["file"], "rb") as audio:
+        assert audio.getnframes() == 160
+        assert audio.readframes(160) == np.arange(160, dtype=np.int16).tobytes()
