@@ -27,6 +27,7 @@ user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 window = user32.GetAncestor(root.winfo_id(), 2)
 old_clipboard = app.pyperclip.paste()
 app.pyperclip.copy("PTT-SMOKE")
+app.state.casual_chord = False  # Exercise the optional rewrite cycle without saving settings.
 listener = app.create_keyboard_listener()
 listener.start()
 listener.wait()

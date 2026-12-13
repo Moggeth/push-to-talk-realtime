@@ -457,7 +457,7 @@ def test_stop_capture_session_recovers_state_when_recorder_stop_fails(monkeypatc
 
     timestamps = app.stop_capture_session(FailingRecorder(), 4)
 
-    assert timestamps == app.CaptureTimestamps(1.0, 2.0, 3.0)
+    assert timestamps == app.CaptureTimestamps(1.0, 2.0, 3.0, insertion_mode="auto")
     assert app.state.is_listening is False
     assert any("Recorder shutdown failed" in line for line in logs)
 
@@ -726,6 +726,7 @@ def test_save_settings_to_disk_includes_hotkeys(monkeypatch, tmp_path: Path):
         "paste_suffix_mode": app.state.paste_suffix_mode,
         "mouse_gesture_enabled": True,
         "insertion_mode": "auto",
+        "regular_insertion": "auto",
         "input_device_label": app.state.dictation_device_label,
     }
 
@@ -2113,6 +2114,7 @@ def test_menu_builders_include_expected_top_level_items(monkeypatch):
         "Mute monitor",
     ]
     assert [item.text for item in menu] == [
+        "Casual lowercase",
         "Bullet mode",
         "Mode: Raw",
         "Transcript history",

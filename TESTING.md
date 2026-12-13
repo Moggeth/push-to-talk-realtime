@@ -1,5 +1,8 @@
 # Testing (Plain Language)
 
+test_recording_modes.py checks the default Casual shortcut, release-time
+snapshot across overlapping dictations, prior mode restoration and opt-out.
+
 Silk: test_cursor_overlap.py checks radius, angle and estimated extent during
 handoff, completion from the last rendered arc and label-only feedback.
 Subtract consecutive entry sweeps before adding to phase: adding first caused

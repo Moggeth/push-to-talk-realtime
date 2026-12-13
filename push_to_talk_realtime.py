@@ -263,6 +263,7 @@ POST_PROCESS_INSTRUCTION_LABELS = {
 }
 DEFAULT_POST_PROCESS_INSTRUCTION_PROFILE = "clean_up"
 SETTINGS_FLAGS = (
+    "casual_chord",
     "toggle_mode_enabled",
     "show_mode_labels",
     "beeps_enabled",
@@ -514,6 +515,8 @@ class SessionState:
     indicator_terminals: deque = field(default_factory=lambda: deque(maxlen=16))
     paste_suffix_mode: str = DEFAULT_SUFFIX_MODE
     insertion_mode: str = "auto"
+    regular_insertion: str = "auto"
+    casual_chord: bool = True
     insertion_sequence: int = 0
     insertion_feedback: str = ""
     insertion_feedback_at: float = 0.0
@@ -680,7 +683,11 @@ def cursor_indicator_snapshot() -> CursorIndicatorSnapshot:
     with state.lock:
         feedback = state.insertion_feedback
         feedback_age = time.monotonic() - state.insertion_feedback_at
-    if feedback and feedback_age < 2.5:
+    if (
+        feedback
+        and feedback_age < 2.5
+        and not (snapshot.visible and snapshot.activity == "recording")
+    ):
         snapshot = replace(snapshot, label=feedback)
     if jobs and snapshot.activity in ("transcribing", "rewriting"):
         job = jobs[-1]
@@ -702,6 +709,7 @@ def _primary_cursor_snapshot() -> CursorIndicatorSnapshot:
         audio_source = state.active_audio_source
         rewrite_mode = state.recording_rewrite_mode
         show_labels = state.show_mode_labels
+        casual = state.insertion_mode == "casual"
         bullet_mode = state.bullet_mode and state.mode == MODE_DICTATION
         is_post_processing = state.is_post_processing
         rms = state.last_audio_rms
@@ -717,7 +725,7 @@ def _primary_cursor_snapshot() -> CursorIndicatorSnapshot:
         return CursorIndicatorSnapshot(
             True,
             color,
-            label=rewrite_mode.title() if show_labels else "",
+            label="casual" if casual else (rewrite_mode.title() if show_labels else ""),
             bullet_mode=bullet_mode,
             mode=rewrite_mode,
             audio_level=min(1.0, max(0.0, rms * 12.0)) if audio_age < 0.25 else 0.0,
@@ -972,6 +980,7 @@ def _save_settings_to_disk() -> bool:
             "feedback": {key: getattr(state, key) for key in SETTINGS_FLAGS},
             "paste_suffix_mode": state.paste_suffix_mode,
             "insertion_mode": state.insertion_mode,
+            "regular_insertion": state.regular_insertion,
             "mouse_gesture_enabled": state.mouse_gesture_enabled,
             "input_device_label": state.dictation_device_label,
         }
@@ -1066,6 +1075,9 @@ def apply_persisted_settings() -> None:
                 if isinstance(feedback.get(key), bool):
                     setattr(state, key, feedback[key])
         insertion_mode = settings.get("insertion_mode", "auto")
+        regular = settings.get("regular_insertion", "auto")
+        if regular in INSERTION_MODES and regular != "casual":
+            state.regular_insertion = regular
         if insertion_mode in INSERTION_MODES:
             state.insertion_mode = insertion_mode
         suffix = settings.get("paste_suffix_mode")
@@ -1459,22 +1471,28 @@ def enforce_transcription_engine_dependencies() -> None:
 
 
 @session_latency.stage("paste_ms")
-def paste_text(text: str, target: PasteTarget | None = None, *, bullet_mode: bool = False):
+def paste_text(
+    text: str, target: PasteTarget | None = None, *, bullet_mode: bool = False, insertion_mode=None
+):
     try:
         with output_transaction():
-            return _paste_text_unlocked(text, target, bullet_mode=bullet_mode)
+            return _paste_text_unlocked(
+                text, target, bullet_mode=bullet_mode, insertion_mode=insertion_mode
+            )
     except Exception as exc:
         log("[Paste] Output transaction unavailable:", type(exc).__name__)
         return False
 
 
-def _paste_text_unlocked(text: str, target: PasteTarget | None = None, *, bullet_mode=False):
+def _paste_text_unlocked(
+    text: str, target: PasteTarget | None = None, *, bullet_mode=False, insertion_mode=None
+):
     """Paste text into the remembered control when possible, then fall back safely."""
     if shutdown_event.is_set():
         return False
     prepared = prepare_clipboard_text(text, bullet_mode=bullet_mode)
     with state.lock:
-        insertion_mode = state.insertion_mode
+        insertion_mode = insertion_mode or state.insertion_mode
         terminal_enabled = state.punctuation_terminal
         suffix_mode = state.paste_suffix_mode
         state.insertion_sequence += 1
@@ -1844,12 +1862,42 @@ def cycle_recording_mode() -> bool:
     return True
 
 
+def toggle_casual(_icon=None, _item=None, *, chord=False):
+    with state.lock:
+        if chord and (
+            not (state.is_listening or state.session_start_pending)
+            or state.should_stop
+            or state.pending_start_stop_requested
+        ):
+            return False
+        if state.insertion_mode == "casual":
+            state.insertion_mode = state.regular_insertion
+        else:
+            state.regular_insertion = state.insertion_mode
+            state.insertion_mode = "casual"
+
+    def persist():
+        save_settings_to_disk()
+        refresh_tray_menu()
+
+    if chord:
+        # Never block the low-level keyboard hook on disk or tray operations.
+        threading.Thread(target=persist, daemon=True).start()
+    else:
+        persist()
+    return True
+
+
+def recording_chord():
+    return toggle_casual(chord=True) if state.casual_chord else cycle_recording_mode()
+
+
 def create_keyboard_listener():
     if platform.system() != "Windows":
         return pynput_keyboard.Listener(on_press=on_press, on_release=on_release)
     import ctypes
 
-    chord = PasteCycleFilter(cycle_recording_mode)
+    chord = PasteCycleFilter(recording_chord)
     selected_tidy = SelectedTextTidyFilter(start_selected_text_tidy)
 
     def event_filter(msg, data):
@@ -2741,6 +2789,7 @@ class CaptureTimestamps:
     first_audio_at: float
     rewrite_mode: str = "raw"
     bullet_mode: bool = False
+    insertion_mode: str | None = None
 
 
 def _clear_pending_session_start_locked() -> None:
@@ -2922,6 +2971,7 @@ def finish_capture_session(session_id: int) -> CaptureTimestamps:
             state.active_first_audio_at,
             state.recording_rewrite_mode,
             state.bullet_mode,
+            state.insertion_mode,
         )
         if state.active_session_id == session_id:
             _clear_active_session_locked()
@@ -2949,6 +2999,7 @@ class TranscriptionOutcome:
     error: Exception | None = None
     review_raw: str = ""
     bullet_mode: bool = False
+    insertion_mode: str | None = None
 
 
 class RealtimeAudioBuffer:
@@ -3250,11 +3301,10 @@ def deliver_session_output(
             elif rewrite_review_manager is not None:
                 with suppress(Exception):
                     rewrite_review_manager.dismiss()
-            pasted = (
-                paste_text(outcome.final_text, paste_target, bullet_mode=True)
-                if outcome.bullet_mode
-                else paste_text(outcome.final_text, paste_target)
-            )
+            options = {"bullet_mode": True} if outcome.bullet_mode else {}
+            if outcome.insertion_mode is not None:
+                options["insertion_mode"] = outcome.insertion_mode
+            pasted = paste_text(outcome.final_text, paste_target, **options)
             with state.lock:
                 preparation = state.last_output_preparation
             if preparation is not None:
@@ -3509,7 +3559,11 @@ def start_listening(
     deliver_session_output(
         session_id=session_id,
         mode=mode,
-        outcome=replace(outcome, bullet_mode=capture_timestamps.bullet_mode),
+        outcome=replace(
+            outcome,
+            bullet_mode=capture_timestamps.bullet_mode,
+            insertion_mode=capture_timestamps.insertion_mode,
+        ),
         recorded_model=recorded_transcription_model,
         paste_target=paste_target,
         live_typing_enabled=live_typing_enabled,
@@ -4803,6 +4857,11 @@ def build_settings_menu() -> pystray.Menu:
 
 def build_menu() -> pystray.Menu:
     return pystray.Menu(
+        pystray.MenuItem(
+            "Casual lowercase",
+            toggle_casual,
+            checked=lambda _item: state.insertion_mode == "casual",
+        ),
         pystray.MenuItem(
             "Bullet mode", toggle_bullet_mode, checked=lambda _item: state.bullet_mode
         ),

@@ -20,6 +20,24 @@ def begin():
     return app.begin_session_start("dictation", "F13", "keyboard", ("F13",), None, "Default")
 
 
+def test_casual_chord_latches_at_release_and_restores_prior_mode(session):
+    session.insertion_mode = "insert"
+    assert not app.recording_chord()
+    assert begin()
+    assert app.recording_chord()
+    active = app.activate_session("dictation", "F13", "keyboard", ("F13",), "Default")
+    assert app.cursor_indicator_snapshot().label == "casual"
+    prior = app.finish_capture_session(active.session_id)
+    assert begin()
+    assert app.recording_chord()
+    assert session.insertion_mode == "insert"
+    assert prior.insertion_mode == "casual"
+    assert prior.rewrite_mode == "raw"
+    session.casual_chord = False
+    assert app.recording_chord()
+    assert session.recording_rewrite_mode == "tidy"
+
+
 def test_cycle_during_start_and_capture_then_reset(session):
     session.recording_rewrite_mode = "fun"
     assert begin()

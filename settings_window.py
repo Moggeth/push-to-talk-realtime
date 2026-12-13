@@ -41,6 +41,11 @@ class SettingsWindow:
         self.device.set(payload["device"])
         self.device.grid(sticky="ew", pady=(6, 22))
         self.add_flag(recording, "toggle_mode_enabled", "Tap to start / stop")
+        self.add_flag(
+            recording,
+            "casual_chord",
+            "Paste while recording toggles Casual instead of cycling Raw / Tidy / Fun",
+        )
         ttk.Label(recording, text="Text insertion").grid(sticky="w", pady=(18, 6))
         self.insertion = ttk.Combobox(
             recording, state="readonly", values=["Auto", "Standalone", "Insert", "Casual"]
