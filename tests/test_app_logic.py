@@ -48,6 +48,7 @@ class FakeThread:
 
 @pytest.fixture(autouse=True)
 def reset_app_state(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(app, "start_transcription_warmup", lambda: None)
     monkeypatch.setattr(
         app, "mouse_gesture_monitor", SimpleNamespace(start=lambda: None, close=lambda: None)
     )
@@ -1307,7 +1308,9 @@ def test_warm_microphone_watchdog_backs_off_after_failed_reopen(monkeypatch):
 
 
 def test_realtime_audio_buffer_counts_overflow():
-    audio_buffer = app.RealtimeAudioBuffer(max_chunks=1)
+    from capture_audio import RealtimeAudioBuffer
+
+    audio_buffer = RealtimeAudioBuffer(max_chunks=1)
 
     assert audio_buffer.put(np.array([1], dtype=np.int16)) is True
     assert audio_buffer.put(np.array([2], dtype=np.int16)) is False
@@ -1315,13 +1318,10 @@ def test_realtime_audio_buffer_counts_overflow():
 
 
 def test_cancel_realtime_worker_handles_thread_that_never_started():
-    worker = threading.Thread(target=lambda: None)
-    stop_event = threading.Event()
-    cancel_event = threading.Event()
-
-    assert app.cancel_realtime_worker(worker, stop_event, cancel_event) is True
-    assert stop_event.is_set() is True
-    assert cancel_event.is_set() is True
+    live = app.LiveSession(app.live_transcription_config(), 1, 1, lambda *_: None)
+    assert live.cancel()
+    assert live.stop.is_set()
+    assert live.cancelled.is_set()
 
 
 def test_set_input_device_updates_both_modes_and_refreshes_menu(monkeypatch):
@@ -2309,6 +2309,7 @@ def test_tray_exit_stops_listener_hides_icon_and_sets_shutdown(monkeypatch):
 @pytest.mark.parametrize("intentional", [False, True])
 def test_main_builds_icon_and_runs_tray(monkeypatch, intentional):
     calls = []
+    monkeypatch.setattr(app, "start_transcription_warmup", lambda: calls.append(("warmup",)))
 
     class FakeGuard:
         def release(self):
@@ -2335,6 +2336,7 @@ def test_main_builds_icon_and_runs_tray(monkeypatch, intentional):
     assert app.main() == (0 if intentional else 1)
 
     assert calls == [
+        ("warmup",),
         ("refresh",),
         ("init", "push_to_talk_realtime", "icon", app.TRAY_TITLE, "menu"),
         ("run", app.tray_setup),
@@ -2358,6 +2360,7 @@ def test_main_exits_when_another_instance_is_running(monkeypatch):
 
 def test_main_handles_keyboard_interrupt_by_exiting_tray(monkeypatch):
     calls = []
+    monkeypatch.setattr(app, "initialize_device_state", lambda: None)
 
     class FakeGuard:
         def release(self):

@@ -11,6 +11,13 @@ Use tray **Restart** to load a renderer update.
 After an editor context timeout, the next recording starts a fresh helper
 once audio is flowing. It still checks focus and reads context only at paste.
 
+Startup now initializes the device list after the single-instance check,
+while the API client warms in parallel. For recorded transcription and
+rewrites, connection establishment is capped at eight seconds and connection
+pool waits at three seconds per attempt. The configured read/write timeout
+and retry count still apply. Live failures are signaled as errors, not
+empty speech; no second upload is attempted.
+
 **Magic mode** (Windows, off by default): check it in the tray or under
 Settings > Feedback. Text is pasted once. A click-through layer briefly
 conceals and reveals the inserted glyphs with a shimmer, in under a second.

@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+import session_latency
+from capture_audio import RealtimeAudioBuffer
 from session_latency import checkpoint, elapsed_ms, mark, stage
 from usage_tracking import UsageMeter
 
@@ -263,3 +265,50 @@ def transcribe_live_stream(
             cancel_event,
             meter,
         )
+
+
+class LiveSession:
+    """One streaming worker owns its input, cancellation and eventual result."""
+
+    def __init__(self, config: LiveTranscriptionConfig, max_chunks: int, session_id: int, emit):
+        self.config = config
+        self.buffer = RealtimeAudioBuffer(max_chunks)
+        self.stop = threading.Event()
+        self.cancelled = threading.Event()
+        self.text = ""
+        self.error = None
+        self.worker = threading.Thread(target=self._run, args=(session_id, emit), daemon=True)
+
+    def _run(self, session_id, emit):
+        with session_latency.session(emit, "live_stream", session_id=session_id):
+            session_latency.begin(live_completed=False)
+            try:
+                self.text = transcribe_live_stream(
+                    self.buffer.queue, self.stop, self.config, cancel_event=self.cancelled
+                )
+            except Exception as exc:
+                self.error = exc
+                mark(session_result="engine_error", trace_failed=True)
+
+    def start(self):
+        self.worker.start()
+
+    def cancel(self):
+        self.cancelled.set()
+        self.stop.set()
+        if self.worker.ident is not None:
+            self.worker.join(timeout=2)
+        return not self.worker.is_alive()
+
+    def finish(self):
+        self.stop.set()
+        with stage("live_join_ms"):
+            self.worker.join(
+                timeout=self.config.session_ready_timeout_s + self.config.final_timeout_s + 2
+            )
+        if self.worker.is_alive():
+            self.cancel()
+            raise TimeoutError("Live transcription worker exceeded its finalization deadline")
+        if self.error is not None:
+            raise self.error
+        return self.text.strip()

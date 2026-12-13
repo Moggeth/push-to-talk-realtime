@@ -7,6 +7,7 @@ import threading
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 import push_to_talk_realtime as app
 from transcription_engines import build_live_session_update, run_live_session
@@ -136,6 +137,18 @@ def test_live_session_honors_explicit_cancellation():
 
     assert text == ""
     assert [event["type"] for event in ws.sent] == ["session.update"]
+
+
+def test_live_error_reaches_finalization_without_a_second_request(monkeypatch):
+    def fail(*args, **kwargs):
+        raise ConnectionError("unavailable")
+
+    monkeypatch.setattr("transcription_engines.transcribe_live_stream", fail)
+    live = app.LiveSession(app.live_transcription_config(), 8, 7, lambda *a, **k: None)
+    live.start()
+    with pytest.raises(ConnectionError):
+        live.finish()
+    assert not live.worker.is_alive()
 
 
 def test_recorded_transcription_sends_gpt_transcribe_model(monkeypatch):

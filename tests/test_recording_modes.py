@@ -141,10 +141,6 @@ def test_raw_archived_before_rewrite_even_when_legacy_log_disabled(
         post_processing_enabled=True,
         post_process_model="gpt-5.6-luna",
         post_process_instruction_profile=profile,
-        realtime_worker=None,
-        realtime_stop_event=None,
-        realtime_cancel_event=None,
-        realtime_result={},
     )
     if failure:
         assert result.final_text == "original words"

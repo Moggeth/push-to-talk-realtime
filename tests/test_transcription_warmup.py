@@ -45,6 +45,14 @@ class FakeClient:
 
 
 class TranscriptionWarmupTests(unittest.TestCase):
+    def test_connection_budget_preserves_response_timeout(self):
+        with patch.object(push_to_talk, "get_openai_client") as get:
+            push_to_talk.openai_client_with_timeout(120)
+            timeout = get.return_value.with_options.call_args.kwargs["timeout"]
+            self.assertEqual(
+                (timeout.connect, timeout.pool, timeout.read, timeout.write), (8, 3, 120, 120)
+            )
+
     def setUp(self) -> None:
         self.original_api_key = push_to_talk.OPENAI_API_KEY
         push_to_talk.OPENAI_API_KEY = "test-key"

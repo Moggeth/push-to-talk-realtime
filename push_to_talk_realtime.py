@@ -17,7 +17,6 @@ import json
 import atexit
 import os
 import platform
-import queue
 import signal
 import subprocess
 import sys
@@ -32,7 +31,7 @@ from usage_tracking import UsageMeter, UsageStore, usage_path
 from transcription_progress import TimingEstimator
 import session_latency
 from output_order import OutputOrder
-from capture_audio import CaptureBuffer, RealtimeAudioBuffer, float_audio_block_to_pcm
+from capture_audio import CaptureBuffer, float_audio_block_to_pcm
 from mouse_gestures import GestureMonitor
 from rich_clipboard import add_bullet_html
 from insertion_formatting import (
@@ -111,7 +110,7 @@ from transcript_browser import TranscriptBrowserServer, launch_transcript_browse
 from transcription_engines import (
     LiveTranscriptionConfig,
     RecordedTranscriptionConfig,
-    transcribe_live_stream,
+    LiveSession,
     transcribe_recording,
 )
 from transcript_store import TranscriptStore
@@ -1190,7 +1189,12 @@ def openai_client_with_timeout(timeout_s: float) -> Any:
     client = get_openai_client()
     try:
         with session_latency.stage("client_options_ms"):
-            return client.with_options(timeout=timeout_s, max_retries=OPENAI_MAX_RETRIES)
+            import httpx
+
+            timeout = httpx.Timeout(
+                timeout_s, connect=min(8.0, timeout_s), pool=min(3.0, timeout_s)
+            )
+            return client.with_options(timeout=timeout, max_retries=OPENAI_MAX_RETRIES)
     except AttributeError:
         return client
 
@@ -2190,8 +2194,8 @@ def initialize_device_state() -> None:
 
     device_index = fallback_index
     device_label = fallback_label
+    refresh_device_list()
     if not shared_descriptor and state.saved_input_device_label:
-        refresh_device_list()
         for index, label in DEVICE_LIST:
             if label == state.saved_input_device_label:
                 device_index, device_label = index, label
@@ -2234,9 +2238,6 @@ def set_input_device(idx: int | None, label: str) -> None:
 
 
 # -------------------- Audio Capture --------------------
-
-initialize_device_state()
-refresh_device_list()
 
 
 class AudioRecorder:
@@ -2654,33 +2655,26 @@ def transcribe_recorded_audio(chunks: list, model_name: str | None = None) -> st
     if not chunks:
         session_latency.mark(session_result="no_audio")
         return ""
-    try:
-        # Only digital zero is conclusive. Never reject low-volume speech.
-        if not any(np.any(chunk) for chunk in chunks):
-            session_latency.mark(session_result="digital_silence")
-            return ""
-        if model_name is None:
-            with state.lock:
-                model_name = state.recorded_transcription_model
-        model_name = normalize_recorded_transcription_model(model_name)
-        with session_latency.stage("client_setup_ms"):
-            client = openai_client_with_timeout(RECORDED_TRANSCRIPTION_TIMEOUT_S)
-        return transcribe_recording(
-            chunks,
-            RecordedTranscriptionConfig(
-                model=model_name,
-                prompt=RECORDED_TRANSCRIBE_PROMPT,
-                sample_rate=SAMPLE_RATE,
-                channels=CHANNELS,
-            ),
-            client,
-        )
-    except Exception as exc:  # pylint: disable=broad-except
-        session_latency.mark(
-            session_result="engine_error", http_status=getattr(exc, "status_code", None)
-        )
-        log("[Recorded transcription error]", exc)
+    # Only digital zero is conclusive. Never reject low-volume speech.
+    if not any(np.any(chunk) for chunk in chunks):
+        session_latency.mark(session_result="digital_silence")
         return ""
+    if model_name is None:
+        with state.lock:
+            model_name = state.recorded_transcription_model
+    model_name = normalize_recorded_transcription_model(model_name)
+    with session_latency.stage("client_setup_ms"):
+        client = openai_client_with_timeout(RECORDED_TRANSCRIPTION_TIMEOUT_S)
+    return transcribe_recording(
+        chunks,
+        RecordedTranscriptionConfig(
+            model=model_name,
+            prompt=RECORDED_TRANSCRIBE_PROMPT,
+            sample_rate=SAMPLE_RATE,
+            channels=CHANNELS,
+        ),
+        client,
+    )
 
 
 def live_transcription_config() -> LiveTranscriptionConfig:
@@ -2696,31 +2690,6 @@ def live_transcription_config() -> LiveTranscriptionConfig:
         session_ready_timeout_s=LIVE_SESSION_READY_TIMEOUT_S,
         final_timeout_s=LIVE_FINAL_TIMEOUT_S,
     )
-
-
-def transcribe_with_gpt_live_stream(
-    audio_queue: "queue.Queue[np.ndarray]",
-    stop_event: threading.Event,
-    on_delta: Callable[[str], None] | None = None,
-    cancel_event: threading.Event | None = None,
-) -> str:
-    dep_error = realtime_dependency_error()
-    if dep_error:
-        log("[GPT Live Transcribe]", dep_error)
-        return ""
-    try:
-        log(f"[GPT Live Transcribe] Connecting to {REALTIME_WS_URL}.")
-        return transcribe_live_stream(
-            audio_queue,
-            stop_event,
-            live_transcription_config(),
-            on_delta,
-            cancel_event,
-        )
-    except Exception as exc:  # pylint: disable=broad-except
-        session_latency.mark(session_result="engine_error", trace_failed=True)
-        log("[GPT Live Transcribe error]", exc)
-        return ""
 
 
 def transcribe_audio(chunks: list, engine: str, recorded_model: str | None = None) -> str:
@@ -2959,23 +2928,6 @@ class TranscriptionOutcome:
     insertion_mode: str | None = None
 
 
-def cancel_realtime_worker(
-    worker: threading.Thread | None,
-    stop_event: threading.Event | None,
-    cancel_event: threading.Event | None,
-    *,
-    join_timeout_s: float = 2.0,
-) -> bool:
-    if stop_event is not None:
-        stop_event.set()
-    if cancel_event is not None:
-        cancel_event.set()
-    if worker is None or getattr(worker, "ident", None) is None:
-        return True
-    worker.join(timeout=join_timeout_s)
-    return not worker.is_alive()
-
-
 def finalize_session_transcription(
     *,
     chunks: list[np.ndarray],
@@ -2986,10 +2938,7 @@ def finalize_session_transcription(
     post_processing_enabled: bool,
     post_process_model: str,
     post_process_instruction_profile: str,
-    realtime_worker: threading.Thread | None,
-    realtime_stop_event: threading.Event | None,
-    realtime_cancel_event: threading.Event | None,
-    realtime_result: dict[str, str],
+    live: LiveSession | None = None,
     rewrite_instructions: str | None = None,
     session_id: int | None = None,
     rewrite_mode: str = "raw",
@@ -3034,38 +2983,16 @@ def finalize_session_transcription(
     review_raw = ""
     error: Exception | None = None
     try:
-        if use_realtime and realtime_worker is not None and realtime_stop_event is not None:
-            realtime_stop_event.set()
-            join_timeout_s = LIVE_SESSION_READY_TIMEOUT_S + LIVE_FINAL_TIMEOUT_S + 2.0
-            with session_latency.stage("live_join_ms"):
-                realtime_worker.join(timeout=join_timeout_s)
-            if realtime_worker.is_alive():
-                session_latency.mark(session_result="live_timeout")
-                log(
-                    "[Realtime] Stream worker timed out; strict server-side mode will not fall back."
-                )
-                if not cancel_realtime_worker(
-                    realtime_worker,
-                    realtime_stop_event,
-                    realtime_cancel_event,
-                ):
-                    log("[Realtime] Stream worker did not stop after cancellation.")
-                log(
-                    "[Realtime] Check network stability and realtime model access for your API key."
-                )
+        try:
+            if use_realtime:
+                if live is None:
+                    raise RuntimeError("Missing live session")
+                transcript_text = live.finish()
             else:
-                transcript_text = (realtime_result.get("text", "") or "").strip()
-                if not transcript_text:
-                    log("[Realtime] No transcript returned from server-side realtime.")
-                    log(
-                        "[Realtime] Strict mode keeps realtime-only behavior; "
-                        "no recorded fallback is applied."
-                    )
-        else:
-            transcript_text = transcribe_audio(chunks, transcription_engine, recorded_model)
-
-        engine_s = time.perf_counter() - started_at
-        session_latency.engine_done(round(engine_s * 1000, 2), bool(transcript_text.strip()))
+                transcript_text = transcribe_audio(chunks, transcription_engine, recorded_model)
+        finally:
+            engine_s = time.perf_counter() - started_at
+            session_latency.engine_done(round(engine_s * 1000, 2), bool(transcript_text.strip()))
         if transcript_text.strip():
             try:
                 TRANSCRIPTION_TIMINGS.observe(timing_key, audio_duration_s, engine_s)
@@ -3148,7 +3075,12 @@ def finalize_session_transcription(
         )
     except Exception as exc:  # pylint: disable=broad-except
         error = exc
-        session_latency.mark(session_result="engine_error")
+        session_latency.mark(
+            session_result="live_timeout"
+            if use_realtime and isinstance(exc, TimeoutError)
+            else "engine_error",
+            http_status=getattr(exc, "status_code", None),
+        )
         log("[Transcription error]", exc)
     return TranscriptionOutcome(
         final_text=final_text,
@@ -3339,39 +3271,17 @@ def start_listening(
     action = "Tap" if toggle_mode else "Hold"
     use_realtime_streaming = transcription_engine == TRANSCRIPTION_ENGINE_LIVE
     record_buffer = CaptureBuffer(live=use_realtime_streaming, threshold=MUTE_RMS_THRESHOLD)
-    realtime_worker: threading.Thread | None = None
-    realtime_audio_buffer: RealtimeAudioBuffer | None = None
-    realtime_stop_event: threading.Event | None = None
-    realtime_cancel_event: threading.Event | None = None
-    realtime_result: dict[str, str] = {"text": ""}
-
-    on_audio_chunk: Callable[[np.ndarray], None] | None = None
-    if use_realtime_streaming:
-        realtime_audio_buffer = RealtimeAudioBuffer(REALTIME_AUDIO_QUEUE_MAX_CHUNKS)
-        realtime_stop_event = threading.Event()
-        realtime_cancel_event = threading.Event()
-
-        @session_latency.session(
-            lambda event, **fields: APP_DIAGNOSTICS.emit(event, **fields),
-            "live_stream",
-            session_id=session_id,
-        )
-        def run_realtime_stream() -> None:
-            session_latency.begin(live_completed=False)
-            assert realtime_audio_buffer is not None
-            assert realtime_stop_event is not None
-            realtime_result["text"] = transcribe_with_gpt_live_stream(
-                realtime_audio_buffer.queue,
-                realtime_stop_event,
-                cancel_event=realtime_cancel_event,
-            )
-
-        realtime_worker = threading.Thread(target=run_realtime_stream, daemon=True)
-
-        on_audio_chunk = realtime_audio_buffer.put
-
+    live = None
     recorder = None
     try:
+        if use_realtime_streaming:
+            live = LiveSession(
+                live_transcription_config(),
+                REALTIME_AUDIO_QUEUE_MAX_CHUNKS,
+                session_id,
+                APP_DIAGNOSTICS.emit,
+            )
+        on_audio_chunk = live.buffer.put if live else None
         recorder, recorder_retries = build_session_recorder(
             audio_source, device_index, label_text, record_buffer, buffer_lock, on_audio_chunk
         )
@@ -3387,12 +3297,8 @@ def start_listening(
     stream_ready_at = time.monotonic()
     if not started:
         session_latency.mark(session_result="capture_failed", capture_ok=False)
-        cancel_realtime_worker(
-            realtime_worker,
-            realtime_stop_event,
-            realtime_cancel_event,
-            join_timeout_s=1.0,
-        )
+        if live:
+            live.cancel()
         log(f"[Audio] {label} start aborted; no usable input device.")
         abort_session(session_id)
         return
@@ -3405,8 +3311,8 @@ def start_listening(
     capture_error: Exception | None = None
     try:
         update_tray_status("session ready")
-        if realtime_worker is not None and not realtime_worker.is_alive():
-            realtime_worker.start()
+        if live:
+            live.start()
         # A timed-out UIA helper is retired. Give its replacement the whole
         # recording to initialize, without reading caret context ahead of paste.
         if paste_target is not None and rewrite_review_manager is not None:
@@ -3427,11 +3333,8 @@ def start_listening(
         capture_timestamps = stop_capture_session(recorder, session_id)
     if capture_error is not None or shutdown_event.is_set():
         session_latency.mark(session_result="capture_failed" if capture_error else "shutdown")
-        cancel_realtime_worker(
-            realtime_worker,
-            realtime_stop_event,
-            realtime_cancel_event,
-        )
+        if live:
+            live.cancel()
         state.output_order.abandon(session_id)
         return
 
@@ -3455,7 +3358,7 @@ def start_listening(
         first_audio_ms=round(first_audio_ms, 2) if capture_timestamps.first_audio_at else None,
         audio_seen=bool(capture_timestamps.first_audio_at),
         pre_roll_ms=round(pre_roll_ms, 2),
-        dropped_chunks=realtime_audio_buffer.drop_count() if realtime_audio_buffer else 0,
+        dropped_chunks=live.buffer.drop_count() if live else 0,
         rewrite_mode=capture_timestamps.rewrite_mode,
         rewrite_requested=capture_timestamps.rewrite_mode != "raw",
         bullet_mode=capture_timestamps.bullet_mode,
@@ -3465,12 +3368,6 @@ def start_listening(
         f"[Capture metrics] stream-ready={stream_ready_ms:.0f} ms | "
         f"first-audio={first_audio_ms:.0f} ms | pre-roll={pre_roll_ms:.0f} ms"
     )
-    if realtime_audio_buffer is not None and realtime_audio_buffer.drop_count():
-        log(
-            "[Realtime] Audio queue overflow: "
-            f"dropped {realtime_audio_buffer.drop_count()} chunks "
-            f"({BLOCK_DUR_S * 1000:.0f} ms each)."
-        )
     with buffer_lock:
         chunks = record_buffer.chunks.copy()
         capture_samples = record_buffer.samples
@@ -3499,10 +3396,7 @@ def start_listening(
         post_process_model=post_process_model,
         post_process_instruction_profile=post_process_instruction_profile,
         rewrite_instructions=rewrite_instructions,
-        realtime_worker=realtime_worker,
-        realtime_stop_event=realtime_stop_event,
-        realtime_cancel_event=realtime_cancel_event,
-        realtime_result=realtime_result,
+        live=live,
     )
     deliver_session_output(
         session_id=session_id,
@@ -5002,7 +4896,6 @@ def tray_setup(_icon: TrayIconLike) -> None:
     reset_tray_visual_state()
     tray_status_signature = None
     enforce_transcription_engine_dependencies()
-    start_transcription_warmup()
     start_tray_animation_loop()
     start_input_listeners()
     diagnostic_setup_complete = True
@@ -5071,7 +4964,8 @@ def main() -> int:
             log(f"[Storage] Migrated {source.name} to {destination}.")
         for source, exc in migration_failures:
             log(f"[Storage] Unable to migrate {source}: {exc}")
-        refresh_device_list()
+        start_transcription_warmup()
+        initialize_device_state()
         TRANSCRIPTION_TIMINGS.start(RUNTIME_PATHS.log.parent / "transcription_timings.db")
         try:
             mouse_gesture_monitor.start()

@@ -1,5 +1,10 @@
 # Testing (Plain Language)
 
+Startup tests must stub client warmup in main, not only tray_setup. Device
+initialization now runs there, so isolate it when checking shutdown messages.
+LiveSession tests cover cancellation before startup and propagation of worker
+errors. Check the SDK connection limits separately from response timeouts.
+
 Capture: verify the release wake-up clears between sessions, PCM duration
 and RMS match in live and recorded modes, live retains no second PCM list,
 and WAV bytes match the original signed samples. Use a synthetic consumer

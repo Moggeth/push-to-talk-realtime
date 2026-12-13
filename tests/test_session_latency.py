@@ -40,6 +40,14 @@ def test_zero_only_shortcut_and_empty_result_classification(monkeypatch, tmp_pat
     mock = Mock()
     monkeypatch.setattr(app, "openai_client_with_timeout", mock)
     monkeypatch.setattr(app, "log", Mock())
+    for name in (
+        "mark_transcription_started",
+        "archive_raw_transcript",
+        "archive_final_transcript",
+        "TRANSCRIPTION_TIMINGS",
+    ):
+        monkeypatch.setattr(app, name, Mock())
+    app.TRANSCRIPTION_TIMINGS.predict.return_value = None
     create = mock.return_value.audio.transcriptions.create
     create.return_value = SimpleNamespace(text="secret" if case == "transcribed" else "")
     if case == "engine_error":
@@ -51,8 +59,17 @@ def test_zero_only_shortcut_and_empty_result_classification(monkeypatch, tmp_pat
     with latency.session(lambda event, **fields: rows.append((event, safe_fields(fields)))):
         latency.begin()
         latency.stopped(42)
-        text = app.transcribe_recorded_audio([chunk], "gpt-transcribe")
-        latency.engine_done(100, bool(text))
+        result = app.finalize_session_transcription(
+            chunks=[chunk],
+            mode="dictation",
+            audio_source="microphone",
+            transcription_engine=app.TRANSCRIPTION_ENGINE_RECORDED,
+            recorded_model="gpt-transcribe",
+            post_processing_enabled=False,
+            post_process_model="",
+            post_process_instruction_profile="",
+        )
+        assert (result.error is not None) == (case == "engine_error")
     event, row = rows[-1]
     assert event == "session_latency"
     assert row["session_result"] == case

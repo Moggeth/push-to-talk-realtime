@@ -284,8 +284,7 @@ def test_stage_measurement_excludes_rewrite_and_empty_results(
     monkeypatch.setattr(app, "transcribe_audio", transcribe)
     monkeypatch.setattr(app, "post_process_transcript", rewrite)
     worker = Mock()
-    worker.join.side_effect = lambda **k: transcribe()
-    worker.is_alive.return_value = False
+    worker.finish.side_effect = transcribe
     result = app.finalize_session_transcription(
         chunks=[np.zeros(app.SAMPLE_RATE)],
         mode="dictation",
@@ -298,10 +297,7 @@ def test_stage_measurement_excludes_rewrite_and_empty_results(
         post_process_model="gpt-6.1-sol",
         post_process_instruction_profile="clean_up",
         rewrite_instructions="tidy",
-        realtime_worker=worker if live else None,
-        realtime_stop_event=Mock() if live else None,
-        realtime_cancel_event=None,
-        realtime_result={"text": text},
+        live=worker if live else None,
         session_id=1,
     )
     assert result.error is None

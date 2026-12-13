@@ -1,4 +1,5 @@
 numpy
+httpx
 openai
 Pillow
 pynput
