@@ -186,6 +186,12 @@ class HotkeySessionStartTests(unittest.TestCase):
             self.assertFalse(push_to_talk.state.session_start_pending)
 
     def test_post_processing_failure_falls_back_to_original_transcript(self) -> None:
+        import numpy as np
+
+        def start_with_audio(recorder, *args, **kwargs):
+            recorder.buffer.append(np.arange(160, dtype=np.int16))
+            return True, None, push_to_talk.DEFAULT_DEVICE_LABEL
+
         push_to_talk.OPENAI_API_KEY = "test-key"
         key_tokens = push_to_talk.state.dictation_hotkey_tokens
         pasted = []
@@ -204,7 +210,7 @@ class HotkeySessionStartTests(unittest.TestCase):
             patch.object(
                 push_to_talk,
                 "start_recorder_with_fallback",
-                return_value=(True, None, push_to_talk.DEFAULT_DEVICE_LABEL),
+                side_effect=start_with_audio,
             ),
             patch.object(push_to_talk, "transcribe_audio", return_value="raw transcript"),
             patch.object(

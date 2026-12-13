@@ -43,8 +43,9 @@ transcription the measured wait is finalization, not total streaming time.
 Use `python latency_report.py --recent 20` to include empty results, errors
 and aborted attempts from the local rotating app logs. Older traces without
 an outcome show empty_or_error; a missing measurement isn't a zero. Recorded
-audio containing only zero samples skips upload and billing. The live stream
-is unchanged. Quiet audio and room tone are not rejected.
+captures without samples, with all zeros, or with a completely constant
+signal skip the processing ring and upload. Live still finalizes normally.
+Even a one-sample variation is retained; room tone can still trigger upload.
 
 After tray Restart, one content-free `session_latency` diagnostic per finalized
 worker records audio length, model, observed stop-to-worker-finish time,

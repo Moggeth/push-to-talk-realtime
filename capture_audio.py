@@ -28,7 +28,8 @@ class CaptureBuffer:
         self.threshold = threshold * 32768
         self.samples = 0
         self.blocks = 0
-        self.peak = 0
+        self.low = 32767
+        self.high = -32768
         self.power = 0.0
         self.active = 0
         self.chunks = []
@@ -40,7 +41,8 @@ class CaptureBuffer:
         self.samples += block.size
         if not self.live:
             self.chunks.append(block)
-        self.peak = max(self.peak, -int(block.min()), int(block.max()))
+        self.low = min(self.low, int(block.min()))
+        self.high = max(self.high, int(block.max()))
         values = block.astype(np.float32)
         energy = float(np.dot(values, values))
         self.power += energy
@@ -51,13 +53,25 @@ class CaptureBuffer:
         for block in blocks:
             self.append(block)
 
+    def skip_reason(self):
+        # A DC offset carries no information. Never gate on loudness, and
+        # always finalize a live stream that may already have sent audio.
+        if self.live:
+            return None
+        if not self.samples:
+            return "no_audio"
+        if self.low == self.high:
+            return "digital_silence" if self.low == 0 else "flat_signal"
+        return None
+
     def summary(self, rate):
         result = {"audio_chunks": self.blocks}
         if self.samples:
+            peak = max(-self.low, self.high)
             result.update(
-                audio_peak=round(self.peak / 32768, 6),
+                audio_peak=round(peak / 32768, 6),
                 audio_rms=round((self.power / self.samples) ** 0.5 / 32768, 7),
-                digital_silence=self.peak == 0,
+                digital_silence=peak == 0,
                 active_audio_ms=round(self.active * 1000 / rate, 1),
             )
         return result

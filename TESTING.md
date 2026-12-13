@@ -1,5 +1,9 @@
 # Testing (Plain Language)
 
+Flat recordings: test_session_failure_recovery.py checks empty, zero and
+constant signals while a prior job remains active. Synthetic transcription
+tests must supply a varying PCM block when exercising the complete pipeline.
+
 Startup tests must stub client warmup in main, not only tray_setup. Device
 initialization now runs there, so isolate it when checking shutdown messages.
 LiveSession tests cover cancellation before startup and propagation of worker

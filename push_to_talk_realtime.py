@@ -3372,6 +3372,16 @@ def start_listening(
         chunks = record_buffer.chunks.copy()
         capture_samples = record_buffer.samples
         session_latency.mark(**record_buffer.summary(SAMPLE_RATE))
+        skip_reason = record_buffer.skip_reason()
+    if skip_reason:
+        state.output_order.abandon(session_id)
+        session_latency.mark(
+            session_result=skip_reason,
+            audio_s=capture_samples / SAMPLE_RATE,
+            latency_model=recorded_transcription_model,
+            transcript_available=False,
+        )
+        return
     post_processing_enabled = capture_timestamps.rewrite_mode != "raw"
     if capture_timestamps.rewrite_mode == "fun":
         post_process_instruction_profile = "fun"

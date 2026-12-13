@@ -1,6 +1,7 @@
 import threading
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 import push_to_talk_realtime as app
@@ -98,3 +99,34 @@ def test_shutdown_stops_capture_without_sending_transcription(state, monkeypatch
     transcribe.assert_not_called()
     assert not state.is_listening
     assert state.output_order.next_id == 2
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, -32768])
+def test_flat_capture_skips_processing_and_releases_output_turn(state, monkeypatch, value):
+    state.transcription_engine = app.TRANSCRIPTION_ENGINE_RECORDED
+    state.transcribing_session_count = 1
+    state.indicator_jobs[0] = app.JobView(0)
+
+    def start_flat(recorder, *args, **kwargs):
+        if value is not None:
+            recorder.buffer.append(np.full(640, value, dtype=np.int16))
+        return True, None, "Default"
+
+    monkeypatch.setattr(app, "start_recorder_with_fallback", start_flat)
+    monkeypatch.setattr(app, "monitor_active_session", Mock())
+    monkeypatch.setattr(app, "maybe_beep", Mock())
+    monkeypatch.setattr(app, "finalize_session_transcription", Mock())
+    start()
+    app.finalize_session_transcription.assert_not_called()
+    assert state.output_order.next_id == 2
+    assert state.transcribing_session_count == 1
+    assert list(state.indicator_jobs) == [0]
+
+
+def test_quiet_changes_and_live_sessions_are_never_filtered():
+    capture = app.CaptureBuffer(live=False, threshold=0.01)
+    capture.extend([np.zeros(640, dtype=np.int16), np.ones(640, dtype=np.int16)])
+    assert capture.skip_reason() is None
+    live = app.CaptureBuffer(live=True, threshold=0.01)
+    live.append(np.zeros(640, dtype=np.int16))
+    assert live.skip_reason() is None

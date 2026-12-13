@@ -220,6 +220,7 @@ TOKENS = {
         "cancelled",
         "no_audio",
         "digital_silence",
+        "flat_signal",
         "empty_response",
         "engine_error",
         "live_timeout",
