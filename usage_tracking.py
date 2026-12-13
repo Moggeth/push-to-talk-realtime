@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from runtime_paths import resolve_runtime_paths
+from session_latency import first, stage
 
 PRICE_DATE = "2026-10-03"
 PRICE_SOURCE = "https://developers.openai.com/api/docs/pricing"
@@ -224,22 +225,27 @@ class UsageMeter:
 
     def __enter__(self):
         try:
-            self.event = self.store.begin(self.model, self.kind)
+            with stage("ledger_open_ms"):
+                self.event = self.store.begin(self.model, self.kind)
         except Exception:
             logging.warning("Usage ledger unavailable; dictation continues", exc_info=True)
+        first(ledger_started=self.event is not None)
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self.event is not None:
             try:
-                self.store.finish(
-                    self.event,
-                    self.model,
-                    self.seconds,
-                    usage_dict(self.usage),
-                    self.completed and exc_type is None,
-                )
+                with stage("ledger_finish_ms"):
+                    self.store.finish(
+                        self.event,
+                        self.model,
+                        self.seconds,
+                        usage_dict(self.usage),
+                        self.completed and exc_type is None,
+                    )
+                first(ledger_finished=True)
             except Exception:
+                first(ledger_finished=False)
                 logging.warning("Usage ledger update failed; entry remains pending", exc_info=True)
         return False
 

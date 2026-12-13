@@ -1,8 +1,86 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
 import pytest
 
 import session_latency as latency
-from latency_report import report
+from latency_report import recent, report
 from runtime_diagnostics import safe_fields
+
+
+def test_audio_summary_is_bounded_and_correct_for_min_int_and_empty():
+    zero = np.zeros(160, dtype=np.int16)
+    assert latency.audio_summary([], 16000, 0.01) == {"audio_chunks": 0}
+    assert latency.audio_summary([zero], 16000, 0.01)["digital_silence"]
+    chunks = [zero] * 65 + [np.full(160, -32768, dtype=np.int16), zero[:0]]
+    summary = latency.audio_summary(chunks, 16000, 0.01)
+    assert summary["audio_peak"] == 1
+    assert summary["audio_rms"] == pytest.approx(1 / 66**0.5)
+    assert summary["active_audio_ms"] == 10
+    assert not summary["digital_silence"]
+    assert safe_fields(summary) == summary
+
+
+@pytest.mark.parametrize(
+    "case", ["digital_silence", "empty_response", "engine_error", "transcribed"]
+)
+def test_zero_only_shortcut_and_empty_result_classification(monkeypatch, tmp_path, case):
+    import push_to_talk_realtime as app
+    import usage_tracking
+
+    monkeypatch.setattr(usage_tracking, "usage_path", lambda: tmp_path / "usage.db")
+    mock = Mock()
+    monkeypatch.setattr(app, "openai_client_with_timeout", mock)
+    monkeypatch.setattr(app, "log", Mock())
+    create = mock.return_value.audio.transcriptions.create
+    create.return_value = SimpleNamespace(text="secret" if case == "transcribed" else "")
+    if case == "engine_error":
+        create.side_effect = TimeoutError("sensitive")
+    chunk = np.zeros(160, dtype=np.int16)
+    if case != "digital_silence":
+        chunk[-1] = 1
+    rows = []
+    with latency.session(lambda event, **fields: rows.append((event, safe_fields(fields)))):
+        latency.begin()
+        latency.stopped(42)
+        text = app.transcribe_recorded_audio([chunk], "gpt-transcribe")
+        latency.engine_done(100, bool(text))
+    event, row = rows[-1]
+    assert event == "session_latency"
+    assert row["session_result"] == case
+    assert "secret" not in str(rows) and "sensitive" not in str(rows)
+    if case == "digital_silence":
+        mock.assert_not_called()
+        assert not (tmp_path / "usage.db").exists()
+    else:
+        create.assert_called_once()
+        assert row["ledger_started"] and row["ledger_finished"]
+        assert {
+            "wav_ms",
+            "client_setup_ms",
+            "sdk_ms",
+            "ledger_open_ms",
+            "ledger_finish_ms",
+        } <= row.keys()
+
+
+def test_aborted_worker_and_report_with_rotated_and_torn_rows(tmp_path):
+    rows = []
+    with latency.session(
+        lambda event, **fields: rows.append({"event": event, "epoch": 100, **fields})
+    ):
+        latency.begin(session_result="capture_failed")
+    assert "worker_ms" in rows[0] and "stop_to_finish_ms" not in rows[0]
+    (tmp_path / "app.events.jsonl.1").write_text(json.dumps(rows[0]) + "\n")
+    (tmp_path / "app.events.jsonl").write_text(
+        json.dumps(dict(rows[0], session_result="empty_response", transcript="private", sdk_ms=123))
+        + "\n{"
+    )
+    output = recent(tmp_path, 2)
+    assert "capture_failed" in output and "empty_response" in output
+    assert "request=123" in output and "private" not in output and "total=" not in output
 
 
 def test_trace_isolates_overlapping_sessions_and_keeps_failed_stage(monkeypatch):
@@ -22,7 +100,7 @@ def test_trace_isolates_overlapping_sessions_and_keeps_failed_stage(monkeypatch)
             with latency.stage("sdk_ms"):
                 raise ValueError("secret")
     assert rows == [
-        {"session_id": 11, "sdk_ms": 1000, "stop_to_finish_ms": 3000},
+        {"session_id": 11, "sdk_ms": 1000, "stop_to_finish_ms": 3000, "trace_failed": True},
         {
             "session_id": 10,
             "audio_s": 2,

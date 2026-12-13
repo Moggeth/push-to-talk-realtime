@@ -1,5 +1,15 @@
 # Testing (Plain Language)
 
+Run `pytest -vv tests/test_session_latency.py tests/test_live_transcription.py`.
+Check true PCM zero versus one nonzero sample, missing audio, signed PCM
+minimum, ledger failures, nested worker isolation, early exits and truncated
+rotated logs. Exceptions now also set trace_failed. Use PowerShell-compatible
+`rg -g "*.py" pattern tests` rather than a wildcard in the directory argument.
+Do not infer silence or API latency from an empty result: both initial
+December 13 empty responses were first sessions after launch, with several
+seconds before ledger start. The old SDK timer did not cover that wait.
+Use the v2 setup, warmup and ledger timings to distinguish them.
+
 Magic: run `pytest -vv tests/test_magic_reveal.py tests/test_settings_window.py`.
 The native test uses a synthetic bitmap and offscreen layered window.
 `python tests/manual_magic_preview.py` renders output/magic-preview.gif

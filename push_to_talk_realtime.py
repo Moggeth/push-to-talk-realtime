@@ -1174,22 +1174,29 @@ def prepare_clipboard_text(text: str, *, bullet_mode: bool = False) -> str:
 
 def get_openai_client() -> Any:
     global openai_client
+    waiting = time.perf_counter()
     with openai_client_lock:
+        session_latency.first(
+            client_lock_ms=round((time.perf_counter() - waiting) * 1000, 2),
+            client_cached=openai_client is not None,
+        )
         if openai_client is None:
-            from openai import OpenAI
-
-            openai_client = OpenAI(
-                api_key=OPENAI_API_KEY,
-                timeout=RECORDED_TRANSCRIPTION_TIMEOUT_S,
-                max_retries=OPENAI_MAX_RETRIES,
-            )
+            with session_latency.stage("client_import_ms"):
+                from openai import OpenAI
+            with session_latency.stage("client_init_ms"):
+                openai_client = OpenAI(
+                    api_key=OPENAI_API_KEY,
+                    timeout=RECORDED_TRANSCRIPTION_TIMEOUT_S,
+                    max_retries=OPENAI_MAX_RETRIES,
+                )
         return openai_client
 
 
 def openai_client_with_timeout(timeout_s: float) -> Any:
     client = get_openai_client()
     try:
-        return client.with_options(timeout=timeout_s, max_retries=OPENAI_MAX_RETRIES)
+        with session_latency.stage("client_options_ms"):
+            return client.with_options(timeout=timeout_s, max_retries=OPENAI_MAX_RETRIES)
     except AttributeError:
         return client
 
@@ -1417,7 +1424,11 @@ def restart_helper_command() -> list[str]:
     ]
 
 
+@session_latency.session(
+    lambda event, **fields: APP_DIAGNOSTICS.emit(event, **fields), "client_warmup"
+)
 def _prewarm_transcription_stack() -> None:
+    session_latency.begin(warmup_ok=False)
     try:
         if rewrite_review_manager is not None:
             with suppress(Exception):
@@ -1431,7 +1442,9 @@ def _prewarm_transcription_stack() -> None:
         except Exception:
             warm_client = client
         try:
-            warm_client.models.list()
+            with session_latency.stage("warmup_request_ms"):
+                warm_client.models.list()
+            session_latency.mark(warmup_ok=True)
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             log(f"[Warmup] OpenAI transcription stack warmed in {elapsed_ms:.0f} ms.")
         except Exception as exc:  # pylint: disable=broad-except
@@ -1579,6 +1592,7 @@ def _paste_text_unlocked(
     )
 
     def finish(ok, outcome):
+        session_latency.mark(paste_ok=ok, insertion_outcome=outcome)
         if ok and magic and rewrite_review_manager is not None:
             # Visual only. Never retry an already delivered paste.
             with suppress(Exception):
@@ -1884,6 +1898,9 @@ def cycle_recording_mode() -> bool:
 def toggle_magic(_icon=None, _item=None):
     with state.lock:
         state.magic_enabled = not state.magic_enabled
+    APP_DIAGNOSTICS.emit(
+        "preference_changed", changed_setting="magic", magic_enabled=state.magic_enabled
+    )
     save_settings_to_disk()
     refresh_tray_menu()
 
@@ -1903,6 +1920,9 @@ def toggle_casual(_icon=None, _item=None, *, chord=False):
             state.insertion_mode = "casual"
 
     def persist():
+        APP_DIAGNOSTICS.emit(
+            "preference_changed", changed_setting="casual", insertion_mode=state.insertion_mode
+        )
         save_settings_to_disk()
         refresh_tray_menu()
 
@@ -2643,6 +2663,7 @@ def start_recorder_with_fallback(
 ) -> tuple[bool, int | None, str]:
     label_text = device_label or DEFAULT_DEVICE_LABEL
     for attempt in range(retries + 1):
+        session_latency.mark(capture_attempts=attempt + 1)
         index_text = recorder.device_index if recorder.device_index is not None else "default"
         try:
             recorder.start()
@@ -2732,12 +2753,19 @@ def build_session_recorder(
 def transcribe_recorded_audio(chunks: list, model_name: str | None = None) -> str:
     """Send recorded buffer to the selected transcription model; return transcript or ''."""
     if not chunks:
+        session_latency.mark(session_result="no_audio")
         return ""
     try:
+        # Only digital zero is conclusive. Never reject low-volume speech.
+        if not any(np.any(chunk) for chunk in chunks):
+            session_latency.mark(session_result="digital_silence")
+            return ""
         if model_name is None:
             with state.lock:
                 model_name = state.recorded_transcription_model
         model_name = normalize_recorded_transcription_model(model_name)
+        with session_latency.stage("client_setup_ms"):
+            client = openai_client_with_timeout(RECORDED_TRANSCRIPTION_TIMEOUT_S)
         return transcribe_recording(
             chunks,
             RecordedTranscriptionConfig(
@@ -2746,9 +2774,12 @@ def transcribe_recorded_audio(chunks: list, model_name: str | None = None) -> st
                 sample_rate=SAMPLE_RATE,
                 channels=CHANNELS,
             ),
-            openai_client_with_timeout(RECORDED_TRANSCRIPTION_TIMEOUT_S),
+            client,
         )
     except Exception as exc:  # pylint: disable=broad-except
+        session_latency.mark(
+            session_result="engine_error", http_status=getattr(exc, "status_code", None)
+        )
         log("[Recorded transcription error]", exc)
         return ""
 
@@ -2788,6 +2819,7 @@ def transcribe_with_gpt_live_stream(
             cancel_event,
         )
     except Exception as exc:  # pylint: disable=broad-except
+        session_latency.mark(session_result="engine_error", trace_failed=True)
         log("[GPT Live Transcribe error]", exc)
         return ""
 
@@ -3100,8 +3132,12 @@ def finalize_session_transcription(
                 session_id, mode=rewrite_mode, started_at=time.monotonic(), expected_s=expected_s
             )
     use_realtime = transcription_engine == TRANSCRIPTION_ENGINE_LIVE
-    session_latency.mark(
+    session_latency.checkpoint(
+        "engine_start",
         audio_s=audio_duration_s,
+        expected_ms=round(expected_s * 1000, 2),
+        warmup_finished=transcription_warmup_finished.is_set(),
+        retry_limit=OPENAI_MAX_RETRIES,
         latency_model=LIVE_TRANSCRIBE_MODEL if use_realtime else recorded_model,
     )
     mark_transcription_started(live_finalizing=use_realtime)
@@ -3119,8 +3155,10 @@ def finalize_session_transcription(
         if use_realtime and realtime_worker is not None and realtime_stop_event is not None:
             realtime_stop_event.set()
             join_timeout_s = LIVE_SESSION_READY_TIMEOUT_S + LIVE_FINAL_TIMEOUT_S + 2.0
-            realtime_worker.join(timeout=join_timeout_s)
+            with session_latency.stage("live_join_ms"):
+                realtime_worker.join(timeout=join_timeout_s)
             if realtime_worker.is_alive():
+                session_latency.mark(session_result="live_timeout")
                 log(
                     "[Realtime] Stream worker timed out; strict server-side mode will not fall back."
                 )
@@ -3145,9 +3183,7 @@ def finalize_session_transcription(
             transcript_text = transcribe_audio(chunks, transcription_engine, recorded_model)
 
         engine_s = time.perf_counter() - started_at
-        session_latency.mark(
-            engine_ms=round(engine_s * 1000, 2), transcript_available=bool(transcript_text.strip())
-        )
+        session_latency.engine_done(round(engine_s * 1000, 2), bool(transcript_text.strip()))
         if transcript_text.strip():
             try:
                 TRANSCRIPTION_TIMINGS.observe(timing_key, audio_duration_s, engine_s)
@@ -3220,6 +3256,7 @@ def finalize_session_transcription(
                 log("[Post-process] Failed; using original transcript:", exc)
             finally:
                 mark_post_processing_finished()
+        session_latency.mark(rewrite_status=post_process_status)
         final_text = apply_punctuation_options(processed_text)
         archive_final_transcript(
             archive_entry_id,
@@ -3229,6 +3266,7 @@ def finalize_session_transcription(
         )
     except Exception as exc:  # pylint: disable=broad-except
         error = exc
+        session_latency.mark(session_result="engine_error")
         log("[Transcription error]", exc)
     return TranscriptionOutcome(
         final_text=final_text,
@@ -3256,6 +3294,7 @@ def deliver_session_output(
     if waiting_for_earlier_output:
         log(f"[Session {session_id}] Waiting for earlier transcript output.")
     if not wait_for_output_turn(session_id):
+        session_latency.mark(session_result="aborted")
         with state.lock:
             state.indicator_jobs.pop(session_id, None)
         log(f"[Session {session_id}] Result arrived after its output slot; discarded.")
@@ -3265,8 +3304,10 @@ def deliver_session_output(
         )
         return
     result = "error" if outcome.error is not None else ""
+    session_latency.checkpoint("output")
     try:
         if shutdown_event.is_set():
+            session_latency.mark(session_result="shutdown")
             return
         with state.lock:
             state.transcript_final = outcome.final_text
@@ -3289,6 +3330,7 @@ def deliver_session_output(
             return
         result = "success"
         if mode == MODE_WORKLOG:
+            session_latency.mark(session_result="worklog")
             append_work_log_entry(outcome.final_text)
             return
 
@@ -3331,6 +3373,9 @@ def deliver_session_output(
             if outcome.insertion_mode is not None:
                 options["insertion_mode"] = outcome.insertion_mode
             pasted = paste_text(outcome.final_text, paste_target, **options)
+            session_latency.mark(
+                session_result="pasted" if pasted else "clipboard_only", paste_ok=bool(pasted)
+            )
             with state.lock:
                 preparation = state.last_output_preparation
             if preparation is not None:
@@ -3355,6 +3400,7 @@ def deliver_session_output(
             )
     except Exception:
         result = "error"
+        session_latency.mark(session_result="output_error")
         raise
     finally:
         with state.lock:
@@ -3380,7 +3426,9 @@ def start_listening(
     device_index: int | None,
     device_label: str,
 ):
+    session_latency.begin(capture_mode=mode)
     if not OPENAI_API_KEY:
+        session_latency.mark(session_result="missing_key")
         log("ERROR: OPENAI_API_KEY not set.")
         with state.lock:
             _clear_pending_session_start_locked()
@@ -3391,6 +3439,7 @@ def start_listening(
     except Exception as exc:
         with state.lock:
             _clear_pending_session_start_locked()
+        session_latency.mark(session_result="prepare_failed")
         log("[Session] Preparation failed; ready for the next recording:", exc)
         return
     if paste_target is not None:
@@ -3410,6 +3459,7 @@ def start_listening(
         label_text,
     )
     if active_session is None:
+        session_latency.mark(session_result="not_activated")
         return
     session_id = active_session.session_id
     audio_source = active_session.audio_source
@@ -3422,6 +3472,17 @@ def start_listening(
         post_process_model = state.post_process_model
         post_process_instruction_profile = state.post_process_instruction_profile
         rewrite_profiles = {key: dict(value) for key, value in state.rewrite_profiles.items()}
+        session_latency.mark(
+            magic_enabled=state.magic_enabled,
+            casual_chord=state.casual_chord,
+            overlapping_jobs=len(state.indicator_jobs),
+        )
+    session_latency.mark(
+        session_id=session_id,
+        capture_source=audio_source,
+        toggle_mode=toggle_mode,
+        has_target=paste_target is not None,
+    )
     label = "Dictate" if mode == MODE_DICTATION else "Log"
     action = "Tap" if toggle_mode else "Hold"
     use_realtime_streaming = transcription_engine == TRANSCRIPTION_ENGINE_LIVE
@@ -3457,7 +3518,13 @@ def start_listening(
                 except Exception as paste_exc:  # pylint: disable=broad-except
                     log("[Realtime] Live typing paste fallback failed:", paste_exc)
 
+        @session_latency.session(
+            lambda event, **fields: APP_DIAGNOSTICS.emit(event, **fields),
+            "live_stream",
+            session_id=session_id,
+        )
         def run_realtime_stream() -> None:
+            session_latency.begin(live_completed=False)
             assert realtime_audio_buffer is not None
             assert realtime_stop_event is not None
             realtime_result["text"] = transcribe_with_gpt_live_stream(
@@ -3489,6 +3556,7 @@ def start_listening(
         started = False
     stream_ready_at = time.monotonic()
     if not started:
+        session_latency.mark(session_result="capture_failed", capture_ok=False)
         cancel_realtime_worker(
             realtime_worker,
             realtime_stop_event,
@@ -3509,6 +3577,7 @@ def start_listening(
         update_tray_status("session ready")
         if realtime_worker is not None and not realtime_worker.is_alive():
             realtime_worker.start()
+        session_latency.checkpoint("activated", capture_ok=True, capture_source=audio_source)
         log(f"\n[Listening-{label}] {action} {hotkey_name}... (device: {label_text})")
         maybe_beep(BEEP_START_PATTERN)
         monitor_active_session(session_id)
@@ -3517,8 +3586,12 @@ def start_listening(
         log(f"[Session {session_id}] Capture failed:", exc)
     finally:
         session_latency.stopped(session_id)
+        session_latency.mark(
+            hold_ms=round(1000 * (time.monotonic() - active_session.start_requested_at), 2)
+        )
         capture_timestamps = stop_capture_session(recorder, session_id)
     if capture_error is not None or shutdown_event.is_set():
+        session_latency.mark(session_result="capture_failed" if capture_error else "shutdown")
         cancel_realtime_worker(
             realtime_worker,
             realtime_stop_event,
@@ -3541,6 +3614,18 @@ def start_listening(
     )
     pre_roll_samples = int(getattr(recorder, "pre_roll_samples", 0) or 0)
     pre_roll_ms = pre_roll_samples * 1000.0 / SAMPLE_RATE
+    session_latency.checkpoint(
+        "released",
+        stream_ready_ms=round(stream_ready_ms, 2),
+        first_audio_ms=round(first_audio_ms, 2) if capture_timestamps.first_audio_at else None,
+        audio_seen=bool(capture_timestamps.first_audio_at),
+        pre_roll_ms=round(pre_roll_ms, 2),
+        dropped_chunks=realtime_audio_buffer.drop_count() if realtime_audio_buffer else 0,
+        rewrite_mode=capture_timestamps.rewrite_mode,
+        rewrite_requested=capture_timestamps.rewrite_mode != "raw",
+        bullet_mode=capture_timestamps.bullet_mode,
+        insertion_mode=capture_timestamps.insertion_mode,
+    )
     log(
         f"[Capture metrics] stream-ready={stream_ready_ms:.0f} ms | "
         f"first-audio={first_audio_ms:.0f} ms | pre-roll={pre_roll_ms:.0f} ms"
@@ -3554,6 +3639,10 @@ def start_listening(
     with buffer_lock:
         # Capture is stopped; chunks are immutable from here, so avoid duplicating PCM.
         chunks = record_buffer.copy()
+    with suppress(Exception), session_latency.stage("audio_scan_ms"):
+        session_latency.mark(
+            **session_latency.audio_summary(chunks, SAMPLE_RATE, MUTE_RMS_THRESHOLD)
+        )
     post_processing_enabled = capture_timestamps.rewrite_mode != "raw"
     if capture_timestamps.rewrite_mode == "fun":
         post_process_instruction_profile = "fun"
@@ -4699,6 +4788,9 @@ def select_recording_mode(mode: str) -> None:
             and not state.pending_start_stop_requested
         ):
             state.recording_rewrite_mode = mode
+        else:
+            return
+    APP_DIAGNOSTICS.emit("preference_changed", changed_setting="rewrite", rewrite_mode=mode)
     refresh_tray_menu()
 
 
@@ -4723,6 +4815,7 @@ def set_insertion_mode(mode: str) -> None:
         return
     with state.lock:
         state.insertion_mode = mode
+    APP_DIAGNOSTICS.emit("preference_changed", changed_setting="insertion", insertion_mode=mode)
     save_settings_to_disk()
     refresh_tray_menu()
 
@@ -4803,6 +4896,13 @@ def apply_settings_window_result(result: dict) -> None:
     if not save_settings_to_disk():
         raise RuntimeError("Preferences are active but could not be saved for the next launch")
     rebuild_tray_menu()
+    APP_DIAGNOSTICS.emit(
+        "preference_changed",
+        changed_setting="settings",
+        insertion_mode=insertion_mode,
+        magic_enabled=state.magic_enabled,
+        casual_chord=state.casual_chord,
+    )
     log("[Settings] Saved recording, rewrite profiles and feedback preferences.")
 
 

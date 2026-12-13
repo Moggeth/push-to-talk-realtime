@@ -30,6 +30,12 @@ local app.events.jsonl diagnostics. Turn off Magic to disable pixel sampling.
 waits by model and clip length, wait/audio ratios, and the slowest short clips.
 The bounded timing database contains successful, nonempty results only. For live
 transcription the measured wait is finalization, not total streaming time.
+Use `python latency_report.py --recent 20` to include empty results, errors
+and aborted attempts from the local rotating app logs. Older traces without
+an outcome show empty_or_error; a missing measurement isn't a zero. Recorded
+audio containing only zero samples skips upload and billing. The live stream
+is unchanged. Quiet audio and room tone are not rejected.
+
 After tray Restart, one content-free `session_latency` diagnostic per finalized
 worker records audio length, model, observed stop-to-worker-finish time,
 transcription and (recorded only) SDK-call time, archive/rewrite, output queue,
@@ -37,6 +43,18 @@ and paste durations where reached. SDK time is **within** engine time and includ
 network, provider and SDK retries; it is not server-only time. Pair run ID and
 insertion ID with insertion decisions/outcomes. Missing stages were not timed;
 this does not measure physical key release or the receiving app's repaint.
+
+In %LOCALAPPDATA%\PushToTalkRealtime\diagnostics\app.events.jsonl, match
+`run_id` and `session_id` across `session_stage`, `session_latency` and
+`live_stream`. Checkpoints survive incomplete workers. For slow first uses,
+compare `client_warmup` in the same run with client setup and client lock
+wait (part of setup). WAV encoding, ledger writes, SDK resource loading
+and SDK time are separate. Live ready, first delta, commit and final are
+offsets from stream worker start; live join is measured after capture.
+Audio RMS and peak are fractions of full scale. Active milliseconds count
+chunks above the existing mute monitor threshold, not detected speech.
+Diagnostics contain no audio samples, transcripts, clipboard text, prompts,
+device names or API credentials. History and usage retention are unchanged.
 
 **Motion Studio (local preview):** double-click `Motion Studio.pyw` or run
 `python motion_studio.py`. Compare Orbit, Split Halo and Pulse Core simultaneously.

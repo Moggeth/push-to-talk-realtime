@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from session_latency import stage
+from session_latency import checkpoint, elapsed_ms, mark, stage
 from usage_tracking import UsageMeter
 
 
@@ -48,13 +48,14 @@ def transcribe_recording(
 ) -> str:
     if not chunks:
         return ""
-    pcm = np.concatenate(chunks, axis=0)
-    wav_bytes = io.BytesIO()
-    with wave.open(wav_bytes, "wb") as wav_file:
-        wav_file.setnchannels(config.channels)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(config.sample_rate)
-        wav_file.writeframes(pcm.tobytes())
+    with stage("wav_ms"):
+        pcm = np.concatenate(chunks, axis=0)
+        wav_bytes = io.BytesIO()
+        with wave.open(wav_bytes, "wb") as wav_file:
+            wav_file.setnchannels(config.channels)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(config.sample_rate)
+            wav_file.writeframes(pcm.tobytes())
     wav_bytes.seek(0)
     wav_bytes.name = "recording.wav"
     request: dict[str, Any] = {
@@ -66,8 +67,11 @@ def transcribe_recording(
         request["prompt"] = config.prompt
     with UsageMeter(config.model, "transcription") as meter:
         meter.seconds = len(pcm) / config.sample_rate
+        with stage("sdk_resource_ms"):
+            create = client.audio.transcriptions.create
+        checkpoint("request_start")
         with stage("sdk_ms"):
-            response = client.audio.transcriptions.create(**request)
+            response = create(**request)
         meter.usage = getattr(response, "usage", None)
     return getattr(response, "text", "") or ""
 
@@ -137,6 +141,7 @@ def run_live_session(
     sent_audio = False
     final_deadline = 0.0
     items_with_deltas: set[str] = set()
+    delta_count = 0
     completed_by_item: dict[str, str] = {}
 
     while True:
@@ -176,6 +181,7 @@ def run_live_session(
                     return ""
                 websocket.send(json.dumps({"type": "input_audio_buffer.commit"}))
                 committed = True
+                mark(live_commit_ms=elapsed_ms())
                 final_deadline = time.monotonic() + config.final_timeout_s
 
         now = time.monotonic()
@@ -197,12 +203,17 @@ def run_live_session(
         if event_type == "error":
             raise RuntimeError(f"GPT Live Transcribe error: {realtime_error_message(event)}")
         if event_type == "session.updated":
+            mark(live_ready_ms=elapsed_ms())
             session_ready = True
             continue
         if event_type == "conversation.item.input_audio_transcription.delta":
             item_id = str(event.get("item_id", "") or "default")
             delta = str(event.get("delta", "") or "")
             if delta:
+                if not delta_count:
+                    mark(live_delta_ms=elapsed_ms())
+                delta_count += 1
+                mark(live_delta_count=delta_count)
                 items_with_deltas.add(item_id)
                 if on_delta is not None:
                     on_delta(delta)
@@ -214,6 +225,11 @@ def run_live_session(
             if on_delta is not None and transcript and item_id not in items_with_deltas:
                 on_delta(transcript)
             if committed:
+                mark(
+                    live_completed=True,
+                    live_final_ms=elapsed_ms(),
+                    live_sent_s=round(meter.seconds, 3) if meter else None,
+                )
                 if meter is not None:
                     meter.completed = True
                 return " ".join(text for text in completed_by_item.values() if text).strip()
