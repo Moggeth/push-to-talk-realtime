@@ -26,7 +26,6 @@ def test_delivery_feedback_tracks_outcome_without_interrupting_recording(
     monkeypatch.setattr(app, "state", state)
     monkeypatch.setattr(app, "shutdown_event", threading.Event())
     monkeypatch.setattr(app, "wait_for_output_turn", lambda _: True)
-    monkeypatch.setattr(app, "advance_output_turn", Mock())
     monkeypatch.setattr(app, "mark_transcription_finished", Mock())
     monkeypatch.setattr(app, "append_dictation_history_entry", Mock())
     monkeypatch.setattr(app, "log", Mock())
@@ -43,9 +42,6 @@ def test_delivery_feedback_tracks_outcome_without_interrupting_recording(
         ),
         recorded_model="gpt-transcribe",
         paste_target=None,
-        live_typing_enabled=False,
-        realtime_delta_parts=[],
-        realtime_delta_lock=threading.Lock(),
     )
     assert state.indicator_result == ("" if recording else expected)
     assert [event.outcome for event in state.indicator_terminals] == (

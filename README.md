@@ -343,7 +343,7 @@ Environment variables:
 - `CURSOR_RECORDING_INDICATOR` (optional): `1` (default) shows the Windows recording ring around the pointer; set `0` to disable it.
 - `OPENAI_POST_PROCESS_MODEL` (optional): initial GPT post-processing model, default `gpt-5.6-luna`; tray selections are persisted in `settings.json`.
 - `OPENAI_POST_PROCESS_INSTRUCTIONS_PATH` (optional): custom instruction file path, default `post_process_instructions.txt` in the platform runtime-data directory.
-- `REALTIME_LIVE_TYPING` (legacy): ignored for per-recording rewrite modes; output waits for release.
+- GPT Live streams audio while recording and pastes once after release. There is no partial typing or automatic backspacing. Overlapping results wait in capture order. On timeout only missing results are skipped; an active paste cannot be preempted.
 - `PUSH_TO_TALK_SETTINGS_PATH` (optional): override the platform user-data path used for persisted tray settings.
 - `PUSH_TO_TALK_TRANSCRIPT_DB_PATH` (optional): override the always-on SQLite archive path (`transcripts.db` in the platform runtime-data directory by default).
 - `PUSH_TO_TALK_LOG_PATH` (optional): override the application log path.
@@ -639,7 +639,7 @@ Selected-text Tidy also shows the comparison after successful replacement.
 
 Replacement is conservative: Windows UI Automation must verify the exact field,
 unchanged surrounding text, inserted text and caret. Unsupported editors, moved
-focus/caret, further edits, clipboard-only delivery and live-typing correction
+focus/caret, further edits and clipboard-only delivery
 use Copy raw instead. The popup never blindly sends Undo or deletes a character
 count. It never sends Enter. Existing capture, paste ordering and archive behavior
 remain unchanged. Some editors, including Electron apps with accessibility

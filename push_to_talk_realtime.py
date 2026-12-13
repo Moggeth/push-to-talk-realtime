@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from usage_tracking import UsageMeter, UsageStore, usage_path
 from transcription_progress import TimingEstimator
 import session_latency
+from output_order import OutputOrder
 from mouse_gestures import GestureMonitor
 from rich_clipboard import add_bullet_html
 from insertion_formatting import (
@@ -181,13 +182,6 @@ DEFAULT_TRANSCRIPTION_ENGINE = (
     os.getenv("TRANSCRIPTION_ENGINE", TRANSCRIPTION_ENGINE_LIVE).strip().lower()
 )
 REALTIME_INPUT_SAMPLE_RATE = 24000
-REALTIME_LIVE_TYPING_ENABLED = os.getenv("REALTIME_LIVE_TYPING", "1").strip().lower() not in {
-    "0",
-    "false",
-    "no",
-    "off",
-}
-LIVE_CORRECTION_MAX_BACKSPACES = 24
 LIVE_SESSION_READY_TIMEOUT_S = 8.0
 LIVE_FINAL_TIMEOUT_S = 10.0
 RECORDED_TRANSCRIPTION_TIMEOUT_S = max(
@@ -480,7 +474,7 @@ class SessionState:
     should_stop: bool = False
     transcript_final: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock)
-    output_condition: threading.Condition = field(default_factory=threading.Condition)
+    output_order: OutputOrder = field(default_factory=OutputOrder)
     mode: str = MODE_DICTATION
     active_hotkey: str = ""
     active_hotkey_kind: str = ""
@@ -547,8 +541,6 @@ class SessionState:
     worklog_press_token: int = 0
     pressed_keys: set[str] = field(default_factory=set)
     tray_spinner_step: int = 0
-    next_output_session_id: int = 1
-    abandoned_output_session_ids: set[int] = field(default_factory=set)
     shift_keys_down: set[str] = field(default_factory=set)
 
 
@@ -1658,52 +1650,6 @@ def show_insertion_feedback(label: str) -> None:
         state.insertion_feedback_at = time.monotonic()
 
 
-def send_backspaces(count: int) -> None:
-    if count <= 0:
-        return
-    controller = pynput_keyboard.Controller()
-    with output_keyboard_lock, output_transaction():
-        for _ in range(count):
-            controller.press(pynput_keyboard.Key.backspace)
-            controller.release(pynput_keyboard.Key.backspace)
-
-
-def type_text_direct(text: str) -> None:
-    if not text:
-        return
-    controller = pynput_keyboard.Controller()
-    with output_keyboard_lock, output_transaction():
-        controller.type(text)
-
-
-def try_apply_live_dictation_correction(live_text: str, target_text: str) -> bool:
-    """Adjust already-typed realtime text toward final post-processed output."""
-    if not live_text:
-        return False
-    if live_text == target_text:
-        return True
-
-    prefix_len = 0
-    for live_char, target_char in zip(live_text, target_text, strict=False):
-        if live_char != target_char:
-            break
-        prefix_len += 1
-
-    backspaces = len(live_text) - prefix_len
-    if backspaces > LIVE_CORRECTION_MAX_BACKSPACES:
-        return False
-
-    to_insert = target_text[prefix_len:]
-    try:
-        send_backspaces(backspaces)
-        if to_insert:
-            type_text_direct(to_insert)
-    except Exception as exc:  # pylint: disable=broad-except
-        log("[Realtime] Live correction failed:", exc)
-        return False
-    return True
-
-
 def maybe_beep(pattern: list[tuple[int, int]]) -> None:
     with state.lock:
         enabled = state.beeps_enabled
@@ -1757,53 +1703,13 @@ def mark_post_processing_finished() -> None:
     update_tray_status("post-processing finished")
 
 
-@session_latency.stage("output_wait_ms")
 def wait_for_output_turn(session_id: int) -> bool:
-    deadline = time.monotonic() + OUTPUT_TURN_WAIT_TIMEOUT_S
-    with state.output_condition:
-        while True:
-            if shutdown_event.is_set():
-                return False
-            if session_id == state.next_output_session_id:
-                return True
-            if session_id < state.next_output_session_id:
-                return False
-            remaining_s = deadline - time.monotonic()
-            if remaining_s <= 0:
-                log(
-                    f"[Session {session_id}] Output wait timed out; "
-                    f"skipping stalled session {state.next_output_session_id}."
-                )
-                state.next_output_session_id = session_id
-                state.output_condition.notify_all()
-                return True
-            state.output_condition.wait(timeout=min(remaining_s, 0.25))
+    return state.output_order.acquire(session_id, shutdown_event, OUTPUT_TURN_WAIT_TIMEOUT_S)
 
 
 def request_shutdown() -> None:
     shutdown_event.set()
-    with state.output_condition:
-        state.output_condition.notify_all()
-
-
-def advance_output_turn() -> None:
-    with state.output_condition:
-        state.next_output_session_id += 1
-        while state.next_output_session_id in state.abandoned_output_session_ids:
-            state.abandoned_output_session_ids.remove(state.next_output_session_id)
-            state.next_output_session_id += 1
-        state.output_condition.notify_all()
-
-
-def abandon_output_turn(session_id: int) -> None:
-    with state.output_condition:
-        if session_id < state.next_output_session_id:
-            return
-        state.abandoned_output_session_ids.add(session_id)
-        while state.next_output_session_id in state.abandoned_output_session_ids:
-            state.abandoned_output_session_ids.remove(state.next_output_session_id)
-            state.next_output_session_id += 1
-        state.output_condition.notify_all()
+    state.output_order.wake()
 
 
 def append_history_entry(text: str, source: str) -> None:
@@ -2989,7 +2895,7 @@ def abort_session(session_id: int) -> None:
         if state.active_session_id == session_id:
             _clear_active_session_locked()
     update_tray_status("session aborted")
-    abandon_output_turn(session_id)
+    state.output_order.abandon(session_id)
 
 
 def monitor_active_session(session_id: int) -> None:
@@ -3285,14 +3191,7 @@ def deliver_session_output(
     outcome: TranscriptionOutcome,
     recorded_model: str,
     paste_target: PasteTarget | None,
-    live_typing_enabled: bool,
-    realtime_delta_parts: list[str],
-    realtime_delta_lock: threading.Lock,
 ) -> None:
-    with state.output_condition:
-        waiting_for_earlier_output = session_id != state.next_output_session_id
-    if waiting_for_earlier_output:
-        log(f"[Session {session_id}] Waiting for earlier transcript output.")
     if not wait_for_output_turn(session_id):
         session_latency.mark(session_result="aborted")
         with state.lock:
@@ -3346,51 +3245,36 @@ def deliver_session_output(
                 show_rewrite_review(outcome.review_raw, outcome.final_text)
             return
         prepared_final = prepare_clipboard_text(outcome.final_text, bullet_mode=outcome.bullet_mode)
-        live_applied = False
         review_token = None
-        pasted = False
-        live_text = ""
-        if live_typing_enabled:
-            with realtime_delta_lock:
-                live_text = "".join(realtime_delta_parts)
-            live_applied = try_apply_live_dictation_correction(live_text, prepared_final)
-            if live_applied:
-                log("[Realtime] Live dictation finalized in place.")
-        if live_typing_enabled and live_text and not live_applied:
-            log(
-                "[Realtime] Live text changed too much to auto-correct; "
-                "skipped final paste to avoid duplicates."
-            )
-        elif not live_applied:
-            with state.lock:
-                state.last_output_preparation = None
-            if outcome.review_raw and not outcome.bullet_mode:
-                review_token = capture_rewrite_review(paste_target)
-            elif rewrite_review_manager is not None:
-                with suppress(Exception):
-                    rewrite_review_manager.dismiss()
-            options = {"bullet_mode": True} if outcome.bullet_mode else {}
-            if outcome.insertion_mode is not None:
-                options["insertion_mode"] = outcome.insertion_mode
-            pasted = paste_text(outcome.final_text, paste_target, **options)
-            session_latency.mark(
-                session_result="pasted" if pasted else "clipboard_only", paste_ok=bool(pasted)
-            )
-            with state.lock:
-                preparation = state.last_output_preparation
-            if preparation is not None:
-                prepared_final, _ = preparation
-            if pasted:
-                log("[Pasted] Transcript output completed.")
-            else:
-                log("[Clipboard] Transcript copied, but paste was not sent.")
+        with state.lock:
+            state.last_output_preparation = None
+        if outcome.review_raw and not outcome.bullet_mode:
+            review_token = capture_rewrite_review(paste_target)
+        elif rewrite_review_manager is not None:
+            with suppress(Exception):
+                rewrite_review_manager.dismiss()
+        options = {"bullet_mode": True} if outcome.bullet_mode else {}
+        if outcome.insertion_mode is not None:
+            options["insertion_mode"] = outcome.insertion_mode
+        pasted = paste_text(outcome.final_text, paste_target, **options)
+        session_latency.mark(
+            session_result="pasted" if pasted else "clipboard_only", paste_ok=bool(pasted)
+        )
+        with state.lock:
+            preparation = state.last_output_preparation
+        if preparation is not None:
+            prepared_final, _ = preparation
+        if pasted:
+            log("[Pasted] Transcript output completed.")
+        else:
+            log("[Clipboard] Transcript copied, but paste was not sent.")
         if outcome.review_raw:
             prepared_raw = prepare_clipboard_text(
                 outcome.review_raw, bullet_mode=outcome.bullet_mode
             )
             with state.lock:
                 preparation = state.last_output_preparation
-            if preparation is not None and not outcome.bullet_mode and not live_applied:
+            if preparation is not None and not outcome.bullet_mode:
                 prepared_raw = format_insertion(outcome.review_raw, preparation[1], prepared_raw)
             show_rewrite_review(
                 prepared_raw,
@@ -3410,7 +3294,7 @@ def deliver_session_output(
             if not state.is_listening and not shutdown_event.is_set():
                 state.indicator_result = result
                 state.indicator_result_at = time.monotonic()
-        advance_output_turn()
+        state.output_order.finish(session_id)
         mark_transcription_finished(
             outcome.final_text,
             live_finalizing=outcome.engine_used == TRANSCRIPTION_ENGINE_LIVE,
@@ -3491,32 +3375,12 @@ def start_listening(
     realtime_stop_event: threading.Event | None = None
     realtime_cancel_event: threading.Event | None = None
     realtime_result: dict[str, str] = {"text": ""}
-    realtime_delta_parts: list[str] = []
-    realtime_delta_lock = threading.Lock()
-    # Streaming recognition stays enabled, but output waits for the final rewrite choice.
-    live_typing_enabled = False
 
     on_audio_chunk: Callable[[np.ndarray], None] | None = None
     if use_realtime_streaming:
         realtime_audio_buffer = RealtimeAudioBuffer()
         realtime_stop_event = threading.Event()
         realtime_cancel_event = threading.Event()
-
-        def on_delta_text(delta_text: str) -> None:
-            if not live_typing_enabled:
-                return
-            with realtime_delta_lock:
-                realtime_delta_parts.append(delta_text)
-            try:
-                type_text_direct(delta_text)
-            except Exception as exc:  # pylint: disable=broad-except
-                log("[Realtime] Live typing output failed, retrying via paste:", exc)
-                try:
-                    pyperclip.copy(delta_text)
-                    time.sleep(0.01)
-                    send_paste_shortcut()
-                except Exception as paste_exc:  # pylint: disable=broad-except
-                    log("[Realtime] Live typing paste fallback failed:", paste_exc)
 
         @session_latency.session(
             lambda event, **fields: APP_DIAGNOSTICS.emit(event, **fields),
@@ -3530,7 +3394,6 @@ def start_listening(
             realtime_result["text"] = transcribe_with_gpt_live_stream(
                 realtime_audio_buffer.queue,
                 realtime_stop_event,
-                on_delta=on_delta_text,
                 cancel_event=realtime_cancel_event,
             )
 
@@ -3602,7 +3465,7 @@ def start_listening(
             realtime_stop_event,
             realtime_cancel_event,
         )
-        abandon_output_turn(session_id)
+        state.output_order.abandon(session_id)
         return
 
     stream_ready_ms = max(
@@ -3686,9 +3549,6 @@ def start_listening(
         ),
         recorded_model=recorded_transcription_model,
         paste_target=paste_target,
-        live_typing_enabled=live_typing_enabled,
-        realtime_delta_parts=realtime_delta_parts,
-        realtime_delta_lock=realtime_delta_lock,
     )
 
 

@@ -73,7 +73,7 @@ class HotkeySessionStartTests(unittest.TestCase):
             push_to_talk.state.pressed_keys.clear()
             push_to_talk.state.shift_keys_down.clear()
             push_to_talk.state.session_counter = 0
-            push_to_talk.state.next_output_session_id = 1
+            push_to_talk.state.output_order = push_to_talk.OutputOrder()
             push_to_talk.state.transcribing_session_count = 0
 
     def tearDown(self) -> None:

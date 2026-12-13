@@ -63,6 +63,7 @@ EVENTS = {
     "task_failed",
 }
 NUMBERS = {
+    "skipped_slots",
     "trace_version",
     "phase_ms",
     "worker_ms",
@@ -144,6 +145,7 @@ NUMBERS = {
     "recovery_count",
 }
 BOOLEANS = {
+    "output_busy_timeout",
     "client_cached",
     "warmup_finished",
     "warmup_ok",

@@ -404,7 +404,7 @@ def test_output_turn_waits_for_earlier_sessions():
     def run_session_two() -> None:
         app.wait_for_output_turn(2)
         ordered_sessions.append(2)
-        app.advance_output_turn()
+        app.state.output_order.finish(2)
         session_two_finished.set()
 
     worker = threading.Thread(target=run_session_two, daemon=True)
@@ -414,7 +414,7 @@ def test_output_turn_waits_for_earlier_sessions():
 
     app.wait_for_output_turn(1)
     ordered_sessions.append(1)
-    app.advance_output_turn()
+    app.state.output_order.finish(1)
 
     assert session_two_finished.wait(1.0) is True
     worker.join(timeout=1.0)
@@ -422,12 +422,12 @@ def test_output_turn_waits_for_earlier_sessions():
 
 
 def test_abandoned_output_turn_does_not_block_later_session():
-    app.abandon_output_turn(2)
+    app.state.output_order.abandon(2)
 
     assert app.wait_for_output_turn(1) is True
-    app.advance_output_turn()
+    app.state.output_order.finish(1)
 
-    assert app.state.next_output_session_id == 3
+    assert app.state.output_order.next_id == 3
     assert app.wait_for_output_turn(2) is False
     assert app.wait_for_output_turn(3) is True
 
@@ -436,7 +436,7 @@ def test_output_turn_timeout_skips_stalled_session(monkeypatch):
     monkeypatch.setattr(app, "OUTPUT_TURN_WAIT_TIMEOUT_S", 0.01)
 
     assert app.wait_for_output_turn(2) is True
-    assert app.state.next_output_session_id == 2
+    assert app.state.output_order.next_id == 2
 
 
 def test_stop_capture_session_recovers_state_when_recorder_stop_fails(monkeypatch):

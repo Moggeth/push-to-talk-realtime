@@ -34,8 +34,47 @@ def test_shutdown_wakes_waiting_output_without_skipping_sessions(app):
     thread.join(1)
     assert not thread.is_alive()
     assert result == [False]
-    assert app.state.next_output_session_id == 1
+    assert app.state.output_order.next_id == 1
     assert app.wait_for_output_turn(1) is False
+
+
+def test_timeout_cannot_steal_the_clipboard_or_double_advance(app):
+    order = app.state.output_order
+    assert order.acquire(1, app.shutdown_event, 0)
+    assert not order.acquire(2, app.shutdown_event, 0)
+    order.finish(1)
+    assert order.acquire(3, app.shutdown_event, 0)
+    order.finish(1)
+    assert order.next_id == 3
+    order.finish(3)
+    assert order.next_id == 4
+
+
+def test_fast_timeout_promotes_earliest_ready_writer(app, monkeypatch):
+    order = app.state.output_order
+    ready = threading.Event()
+    original = order.condition.wait
+
+    def waiting(timeout):
+        ready.set()
+        return original(timeout)
+
+    monkeypatch.setattr(order.condition, "wait", waiting)
+    delivered = []
+
+    def second():
+        if order.acquire(2, app.shutdown_event, 5):
+            delivered.append(2)
+            order.finish(2)
+
+    worker = threading.Thread(target=second)
+    worker.start()
+    assert ready.wait(1)
+    assert order.acquire(3, app.shutdown_event, 0.1)
+    worker.join(1)
+    assert delivered == [2]
+    assert not order.acquire(1, app.shutdown_event, 0)
+    order.finish(3)
 
 
 @pytest.mark.parametrize("during_paste", [False, True])
@@ -68,9 +107,6 @@ def test_shutdown_between_output_grant_and_delivery_does_not_paste(app, monkeypa
         outcome=app.TranscriptionOutcome("finished", "recorded", 20, 1),
         recorded_model="gpt-transcribe",
         paste_target=None,
-        live_typing_enabled=False,
-        realtime_delta_parts=[],
-        realtime_delta_lock=threading.Lock(),
     )
     paste.assert_not_called()
     history.assert_not_called()

@@ -529,12 +529,12 @@ CI now runs:
 - Expected: the tray menu immediately shows the new dictation hotkey.
 - Expected: the hotkey only starts dictation when the drafted keys are the only keys being held, except for `Shift + hotkey` system-audio capture.
 
-4) Realtime live typing (GPT Live Transcribe)
+4) Streaming recognition (GPT Live Transcribe)
 - In the tray menu, open `Transcription: <current>` and select `GPT Live Transcribe`.
 - Hold the mouse button remapped to F13 and speak 1-2 sentences.
-- Expected: text starts appearing before key release; releasing F13 finalizes punctuation/suffix.
+- Expected: no partial text is typed. Release F13 to paste the final result once.
 - Expected: logs identify `gpt-live-transcribe`; no fallback model or local chunking path appears.
-- Expected: releasing F13 sends one explicit audio-buffer commit and the completed transcript replaces any partial result.
+- Expected: releasing F13 sends one explicit audio-buffer commit. Output order tests cover missing workers, ready peers, active writers and late completions.
 - Expected: after release, any brief server reconciliation uses a static orange finalizing icon rather than the spinning orange recorded-transcription waveform.
 - Interrupt connectivity during a live capture. Expected: the worker exits after the bounded ready/final deadline and cancellation grace period, with no recorded-model fallback and no lingering realtime thread.
 - If a deliberately constrained `REALTIME_AUDIO_QUEUE_MAX_CHUNKS` overflows, expected: the dropped 40 ms chunk count is written to the log after capture.
@@ -621,7 +621,7 @@ CI now runs:
 - Expected: the next result uses the edited instruction without restarting the tray app.
 - Temporarily disconnect the network and dictate again.
 - Expected: the post-processing failure is logged and the original transcript is still pasted instead of being lost.
-- With GPT Live Transcribe selected, expected: enabling cleanup suppresses live delta typing and pastes the revised final text after release.
+- With GPT Live Transcribe selected, cleanup pastes the revised final text after release.
 
 20) Raw transcript archive and browser
 

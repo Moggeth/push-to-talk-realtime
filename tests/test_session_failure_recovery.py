@@ -51,7 +51,7 @@ def test_recorder_preparation_exception_releases_capture_and_output(state, monke
     start()
     assert not state.is_listening
     assert not state.session_start_pending
-    assert state.next_output_session_id == 2
+    assert state.output_order.next_id == 2
     if stage == "start":
         recorder.stop.assert_called_once()
 
@@ -82,4 +82,4 @@ def test_shutdown_stops_capture_without_sending_transcription(state, monkeypatch
     recorder.stop.assert_called_once()
     transcribe.assert_not_called()
     assert not state.is_listening
-    assert state.next_output_session_id == 2
+    assert state.output_order.next_id == 2
