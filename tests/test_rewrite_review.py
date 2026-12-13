@@ -142,6 +142,24 @@ def test_empty_or_unchanged_rewrite_needs_no_popup(monkeypatch):
     manager.show("same", "same")
 
 
+@pytest.mark.parametrize("ready", [True, False])
+def test_capture_requires_confirmed_anchor(monkeypatch, ready):
+    manager = RewriteReviewManager()
+    manager.process = object()
+    monkeypatch.setattr(manager, "start", lambda: True)
+
+    def reply(message, expected_process):
+        assert expected_process is manager.process
+        token = message["id"]
+        manager.responses[token] = {"ready": ready}
+        manager.pending[token].set()
+        return True
+
+    monkeypatch.setattr(manager, "_send", reply)
+    assert manager.capture(None) == (1 if ready else None)
+    assert not manager.pending and not manager.responses
+
+
 def test_multiline_provider_newlines(backend):
     value, document, _ = backend
     document.text = "same prefix: first\rsecond suffix"

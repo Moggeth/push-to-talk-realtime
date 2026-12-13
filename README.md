@@ -8,6 +8,9 @@ and trailing dashes; Fun adds three stars. Estimated progress remains a
 continuous arc. The insertion label can stay visible after the ring closes.
 Use tray **Restart** to load a renderer update.
 
+After an editor context timeout, the next recording starts a fresh helper
+once audio is flowing. It still checks focus and reads context only at paste.
+
 **Magic mode** (Windows, off by default): check it in the tray or under
 Settings > Feedback. Text is pasted once. A click-through layer briefly
 conceals and reveals the inserted glyphs with a shimmer, in under a second.

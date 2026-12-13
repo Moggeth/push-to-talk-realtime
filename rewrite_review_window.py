@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import queue
 import sys
 import threading
 import time
@@ -344,7 +343,6 @@ class ReviewPopup:
 def main():
     root = tk.Tk()
     root.withdraw()
-    incoming = queue.Queue(maxsize=16)
     backend = WindowsTextReplacement()
     popup = None
     captured = None
@@ -391,74 +389,69 @@ def main():
     def read():
         try:
             for line in sys.stdin:
-                incoming.put(json.loads(line))
+                # Tk dispatches the callback on the UI thread. No idle polling.
+                root.after(0, handle, json.loads(line))
         finally:
-            incoming.put({"command": "exit"})
+            root.after(0, handle, {"command": "exit"})
 
-    def poll():
+    def handle(message):
         nonlocal popup, captured, magic_stop
         try:
-            while True:
-                message = incoming.get_nowait()
-                command = message.get("command")
-                if command in ("magic", "dismiss", "context", "capture", "exit"):
-                    magic_stop.set()
-                if command == "magic":
-                    magic_stop = threading.Event()
-                    reveal(message, magic_stop)
-                    continue
-                if command == "exit":
-                    root.destroy()
-                    return
-                if command in ("capture", "dismiss", "show") and popup is not None:
-                    popup.close()
-                    popup = None
-                if command == "context":
-                    context = backend.caret_context(message.get("target"))
-                    print(
-                        json.dumps(
-                            {
-                                "id": message["id"],
-                                "context": context,
-                                "context_diagnostics": backend.context_diagnostics,
-                            }
+            command = message.get("command")
+            if command in ("magic", "dismiss", "context", "capture", "exit"):
+                magic_stop.set()
+            if command == "magic":
+                magic_stop = threading.Event()
+                reveal(message, magic_stop)
+                return
+            if command == "exit":
+                root.destroy()
+                return
+            if command in ("capture", "dismiss", "show") and popup is not None:
+                popup.close()
+                popup = None
+            if command == "context":
+                context = backend.caret_context(message.get("target"))
+                print(
+                    json.dumps(
+                        {
+                            "id": message["id"],
+                            "context": context,
+                            "context_diagnostics": backend.context_diagnostics,
+                        }
+                    ),
+                    flush=True,
+                )
+            elif command == "capture":
+                captured = message["id"]
+                ok = backend.capture(message.get("target"))
+                print(json.dumps({"id": captured, "ready": ok}), flush=True)
+            elif command == "dismiss":
+                captured = None
+                backend.anchor = None
+            elif command == "show":
+                enabled = (
+                    message.get("pasted")
+                    and captured is not None
+                    and captured == message.get("id")
+                    and backend.attach(message["processed"])
+                )
+                popup = ReviewPopup(
+                    root, message["raw"], message["processed"], backend, bool(enabled)
+                )
+                if not enabled and message.get("pasted") and captured == message.get("id"):
+                    view, token, processed = popup, captured, message["processed"]
+                    root.after(
+                        50,
+                        lambda v=view, t=token, p=processed: enable_when_settled(
+                            v, t, p, time.monotonic() + 0.4
                         ),
-                        flush=True,
                     )
-                elif command == "capture":
-                    captured = message["id"]
-                    ok = backend.capture(message.get("target"))
-                    print(json.dumps({"id": captured, "ready": ok}), flush=True)
-                elif command == "dismiss":
-                    captured = None
-                    backend.anchor = None
-                elif command == "show":
-                    enabled = (
-                        message.get("pasted")
-                        and captured is not None
-                        and captured == message.get("id")
-                        and backend.attach(message["processed"])
-                    )
-                    popup = ReviewPopup(
-                        root, message["raw"], message["processed"], backend, bool(enabled)
-                    )
-                    if not enabled and message.get("pasted") and captured == message.get("id"):
-                        view, token, processed = popup, captured, message["processed"]
-                        root.after(
-                            50,
-                            lambda v=view, t=token, p=processed: enable_when_settled(
-                                v, t, p, time.monotonic() + 0.4
-                            ),
-                        )
-        except queue.Empty:
-            pass
         except Exception as exc:
             # Protocol diagnostics contain no transcript or exception message.
             print(json.dumps({"error": type(exc).__name__}), flush=True)
-        root.after(25, poll)
 
-    threading.Thread(target=read, daemon=True).start()
-    root.after(25, poll)
+    root.after_idle(threading.Thread(target=read, daemon=True).start)
     root.mainloop()
 
 

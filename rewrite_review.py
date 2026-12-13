@@ -139,7 +139,8 @@ class RewriteReviewManager:
             self.log("[Review] helper_queue_full")
             return False
 
-    def capture(self, target):
+    def _request(self, command, target):
+        """Pair replies with both request and process generation, even on restart."""
         if not self.start():
             return None
         with self.lock:
@@ -149,50 +150,40 @@ class RewriteReviewManager:
             self.sequence += 1
             token = self.sequence
             waiter = self.pending[token] = threading.Event()
-        sent = self._send(
-            {
-                "command": "capture",
-                "id": token,
-                "target": asdict(target) if target is not None else None,
-            },
-            expected_process=process,
-        )
-        # Slow or unresponsive accessibility providers must never block dictation.
-        ready = sent and waiter.wait(0.25)
-        with self.lock:
-            self.pending.pop(token, None)
-            self.responses.pop(token, None)
-            ready = ready and self.process is process
-        if not ready:
-            self.log("[Review] capture_timeout")
+        try:
+            sent = self._send(
+                {
+                    "command": command,
+                    "id": token,
+                    "target": asdict(target) if target is not None else None,
+                },
+                expected_process=process,
+            )
+            ready = sent and waiter.wait(0.25)
+        finally:
+            with self.lock:
+                self.pending.pop(token, None)
+                response = self.responses.pop(token, None)
+                current = self.process is process
+        if not ready or not current or response is None:
+            self.log("[Review] " + command + "_timeout")
             self.close(wait=False, expected_process=process)
             return None
-        return token
+        return token, response
+
+    def capture(self, target):
+        reply = self._request("capture", target)
+        return reply[0] if reply and reply[1].get("ready") else None
 
     def caret_context(self, target):
         self.context_diagnostics = {"context_status": "unavailable"}
-        if target is None or not self.start():
+        if target is None:
             return None
-        with self.lock:
-            process = self.process
-            if process is None:
-                return None
-            self.sequence += 1
-            token = self.sequence
-            waiter = self.pending[token] = threading.Event()
-        sent = self._send(
-            {"command": "context", "id": token, "target": asdict(target)},
-            expected_process=process,
-        )
-        ready = sent and waiter.wait(0.25)
-        with self.lock:
-            self.pending.pop(token, None)
-            response = self.responses.pop(token, {})
-            ready = ready and self.process is process
-        if not ready:
+        reply = self._request("context", target)
+        if reply is None:
             self.context_diagnostics = {"context_status": "timeout"}
-            self.close(wait=False, expected_process=process)
             return None
+        _, response = reply
         from runtime_diagnostics import safe_fields
 
         metadata = response.get("context_diagnostics", {})

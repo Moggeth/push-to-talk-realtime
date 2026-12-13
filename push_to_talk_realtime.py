@@ -3577,6 +3577,11 @@ def start_listening(
         update_tray_status("session ready")
         if realtime_worker is not None and not realtime_worker.is_alive():
             realtime_worker.start()
+        # A timed-out UIA helper is retired. Give its replacement the whole
+        # recording to initialize, without reading caret context ahead of paste.
+        if paste_target is not None and rewrite_review_manager is not None:
+            with suppress(Exception):
+                rewrite_review_manager.start()
         session_latency.checkpoint("activated", capture_ok=True, capture_source=audio_source)
         log(f"\n[Listening-{label}] {action} {hotkey_name}... (device: {label_text})")
         maybe_beep(BEEP_START_PATTERN)

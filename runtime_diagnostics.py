@@ -301,6 +301,7 @@ TOKENS = {
     "mode": {"foreground", "supervise", "detached"},
     "reason": {
         "capture_timeout",
+        "context_timeout",
         "helper_start_failed",
         "helper_pipe_closed",
         "helper_response_failed",

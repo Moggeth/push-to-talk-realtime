@@ -1,5 +1,11 @@
 # Testing (Plain Language)
 
+Editor helper: a local no-target IPC probe measured 626 ms on cold start
+versus 31 ms warm with polling. A helper started only at paste could exceed
+the 250 ms budget on every retry. Prewarm after capture starts, dispatch
+on demand, never cache the caret. Test stale process replies, missing anchors
+and request cleanup in test_rewrite_review.py and test_insertion_formatting.py.
+
 Run `pytest -vv tests/test_session_latency.py tests/test_live_transcription.py`.
 Check true PCM zero versus one nonzero sample, missing audio, signed PCM
 minimum, ledger failures, nested worker isolation, early exits and truncated
