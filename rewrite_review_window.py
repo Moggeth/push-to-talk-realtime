@@ -348,6 +348,35 @@ def main():
     backend = WindowsTextReplacement()
     popup = None
     captured = None
+    magic_stop = threading.Event()
+
+    def notify(event):
+        print(json.dumps({"event": event}), flush=True)
+
+    def reveal(message, stop):
+        if stop.is_set():
+            return
+        try:
+            from magic_reveal import inserted_lines, play
+
+            deadline = message["deadline"]
+            if time.monotonic() >= deadline:
+                notify("magic_skipped")
+                return
+            rects = inserted_lines(backend, message["target"], message["text"])
+            if not rects:
+                if time.monotonic() + 0.025 < deadline:
+                    root.after(20, lambda: reveal(message, stop))
+                else:
+                    notify("magic_skipped")
+                return
+            threading.Thread(
+                target=play,
+                args=(rects, message["target"]["foreground_hwnd"], stop, deadline, notify),
+                daemon=True,
+            ).start()
+        except Exception:
+            notify("magic_skipped")
 
     def enable_when_settled(view, token, processed, deadline):
         if view is not popup or view.closed or token != captured or view.status_until:
@@ -367,11 +396,17 @@ def main():
             incoming.put({"command": "exit"})
 
     def poll():
-        nonlocal popup, captured
+        nonlocal popup, captured, magic_stop
         try:
             while True:
                 message = incoming.get_nowait()
                 command = message.get("command")
+                if command in ("magic", "dismiss", "context", "capture", "exit"):
+                    magic_stop.set()
+                if command == "magic":
+                    magic_stop = threading.Event()
+                    reveal(message, magic_stop)
+                    continue
                 if command == "exit":
                     root.destroy()
                     return

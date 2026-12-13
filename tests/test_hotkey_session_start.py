@@ -229,7 +229,10 @@ class HotkeySessionStartTests(unittest.TestCase):
             patch.object(
                 push_to_talk,
                 "paste_text",
-                side_effect=lambda text, _target: pasted.append(text) or True,
+                side_effect=lambda text, _target, *, insertion_mode: pasted.append(
+                    (text, insertion_mode)
+                )
+                or True,
             ),
             patch.object(push_to_talk, "maybe_beep"),
             patch.object(push_to_talk, "log"),
@@ -243,7 +246,7 @@ class HotkeySessionStartTests(unittest.TestCase):
                 push_to_talk.DEFAULT_DEVICE_LABEL,
             )
 
-        self.assertEqual(["raw transcript."], pasted)
+        self.assertEqual([("raw transcript.", "auto")], pasted)
         self.assertEqual(
             [
                 ("raw", "raw transcript"),

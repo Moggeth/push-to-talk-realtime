@@ -217,6 +217,8 @@ TOKENS = {
         "helper_exited",
         "helper_queue_full",
         "helper_error",
+        "magic_shown",
+        "magic_skipped",
         "visible",
         "quit",
         "restart",

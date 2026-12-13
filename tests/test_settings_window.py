@@ -42,15 +42,22 @@ def test_independent_profiles_and_feedback_survive_reload(state, monkeypatch, tm
     }
     payload["profiles"]["fun"] = {"model": "gpt-5.6-sol", "instructions": "Add appropriate emojis."}
     payload["flags"]["show_mode_labels"] = True
+    assert not payload["flags"]["magic_enabled"]
+    payload["flags"]["magic_enabled"] = True
+    payload["flags"]["casual_chord"] = False
     payload["suffix"] = 2
     payload["transcription"] = "GPT Live Transcribe"
     app.apply_settings_window_result(payload)
     saved = json.loads(app.SETTINGS_PATH.read_text())
     monkeypatch.setattr(app, "load_settings_from_disk", lambda: saved)
     state.rewrite_profiles = {}
+    state.magic_enabled = False
+    state.casual_chord = True
     app.apply_persisted_settings()
     assert state.rewrite_profiles == payload["profiles"]
     assert state.show_mode_labels
+    assert state.magic_enabled
+    assert not state.casual_chord
     assert state.paste_suffix_mode == app.SUFFIX_NEWLINE
     assert state.transcription_engine == app.TRANSCRIPTION_ENGINE_LIVE
 

@@ -81,6 +81,7 @@ class SettingsWindow:
         feedback = ttk.Frame(notebook, padding=20)
         notebook.add(feedback, text="Feedback")
         for key, label in (
+            ("magic_enabled", "Magic mode: reveal pasted text with a shimmer (Windows)"),
             ("show_mode_labels", "Show mode names below cursor symbols"),
             ("beeps_enabled", "Recording sounds"),
             ("tooltip_enabled", "Detailed tray tooltip"),

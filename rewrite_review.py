@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
@@ -101,6 +102,8 @@ class RewriteReviewManager:
                     raise ValueError("invalid_helper_response")
                 if response.get("error"):
                     self.log("[Review] helper_error", response["error"])
+                if response.get("event") in ("magic_shown", "magic_skipped"):
+                    self.log("[Review] " + response["event"])
                 if response.get("event") == "review_visible":
                     self.log(
                         "[Review] visible",
@@ -213,6 +216,16 @@ class RewriteReviewManager:
             self.context_diagnostics = {"context_status": "invalid_response"}
             return None
         return CaretContext(before, after, lower, trailing, leading)
+
+    def reveal(self, target, text):
+        if target is None or not text.strip() or len(text) > 4096:
+            return
+        deadline = time.monotonic() + 0.22
+        if self.start():
+            return self._send(
+                {"command": "magic", "target": asdict(target), "text": text, "deadline": deadline}
+            )
+        return False
 
     def show(self, raw, processed, token=None, pasted=False):
         if not raw.strip() or raw == processed or not self.start():

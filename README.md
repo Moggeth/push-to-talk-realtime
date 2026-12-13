@@ -8,6 +8,24 @@ and trailing dashes; Fun adds three stars. Estimated progress remains a
 continuous arc. The insertion label can stay visible after the ring closes.
 Use tray **Restart** to load a renderer update.
 
+**Magic mode** (Windows, off by default): check it in the tray or under
+Settings > Feedback. Text is pasted once. A click-through layer briefly
+conceals and reveals the inserted glyphs with a shimmer, in under a second.
+It does not simulate typing or change undo behavior. A short flash of the
+complete text can occur before the editor exposes the range. New input
+(including pointer movement) or a foreground change ends the effect.
+
+Magic uses the local rewrite helper. Windows UI Automation must confirm
+the exact text before the caret in the same non-password field. Only then
+does it sample the on-screen pixels of those text rectangles, in memory,
+to locate glyphs and match the background. No images or text are added to
+diagnostics. Existing history and transcription settings are unchanged.
+The reveal follows visible ink from left to right; touching letters can
+appear together. Rich bullets, long or clipped text, unsupported editors,
+disabled helpers and slow accessibility responses retain ordinary paste.
+Look for rewrite_review events with magic_shown or magic_skipped in the
+local app.events.jsonl diagnostics. Turn off Magic to disable pixel sampling.
+
 **Slow short dictations:** run `python latency_report.py` for typical and p95
 waits by model and clip length, wait/audio ratios, and the slowest short clips.
 The bounded timing database contains successful, nonempty results only. For live

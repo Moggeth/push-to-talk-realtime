@@ -1,5 +1,17 @@
 # Testing (Plain Language)
 
+Magic: run `pytest -vv tests/test_magic_reveal.py tests/test_settings_window.py`.
+The native test uses a synthetic bitmap and offscreen layered window.
+`python tests/manual_magic_preview.py` renders output/magic-preview.gif
+without clipboard, desktop sampling or API calls. Check that unrevealed
+letters have no faint antialiasing pixels; mask the pending line suffix,
+not just high-contrast columns. Mocked paste callbacks must accept the
+release-time insertion_mode keyword, including rewrite failures.
+On Windows, enable Magic, dictate into a plain editor and a Codex draft,
+check undo once, type during reveal and test a focus change. Confirm a
+single insertion even if the editor declines accessibility. Disable Magic
+and verify the ordinary paste path. This interactive check is manual.
+
 test_recording_modes.py checks the default Casual shortcut, release-time
 snapshot across overlapping dictations, prior mode restoration and opt-out.
 

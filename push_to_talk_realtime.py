@@ -263,6 +263,7 @@ POST_PROCESS_INSTRUCTION_LABELS = {
 }
 DEFAULT_POST_PROCESS_INSTRUCTION_PROFILE = "clean_up"
 SETTINGS_FLAGS = (
+    "magic_enabled",
     "casual_chord",
     "toggle_mode_enabled",
     "show_mode_labels",
@@ -511,12 +512,14 @@ class SessionState:
     last_audio_rms: float = 0.0
     indicator_result: str = ""
     indicator_result_at: float = 0.0
+    magic_handoff_until: float = 0.0
     indicator_jobs: dict[int, JobView] = field(default_factory=dict)
     indicator_terminals: deque = field(default_factory=lambda: deque(maxlen=16))
     paste_suffix_mode: str = DEFAULT_SUFFIX_MODE
     insertion_mode: str = "auto"
     regular_insertion: str = "auto"
     casual_chord: bool = True
+    magic_enabled: bool = False
     insertion_sequence: int = 0
     insertion_feedback: str = ""
     insertion_feedback_at: float = 0.0
@@ -716,6 +719,7 @@ def _primary_cursor_snapshot() -> CursorIndicatorSnapshot:
         audio_age = time.monotonic() - state.last_audio_time
         result = state.indicator_result
         result_age = time.monotonic() - state.indicator_result_at
+        magic_handoff = time.monotonic() < state.magic_handoff_until
     if is_listening:
         color = (
             TRAY_COLOR_SYSTEM_AUDIO_LISTENING
@@ -747,6 +751,14 @@ def _primary_cursor_snapshot() -> CursorIndicatorSnapshot:
             activity="transcribing",
         )
     if result and result_age < (0.35 if result == "success" else 0.65):
+        if result == "success" and magic_handoff:
+            return CursorIndicatorSnapshot(
+                result_age < 0.12,
+                (255, 207, 105, 255),
+                motion_speed=0.0,
+                mode=rewrite_mode,
+                activity="magic",
+            )
         return CursorIndicatorSnapshot(
             True,
             TRAY_COLOR_READY if result == "success" else TRAY_COLOR_LISTENING,
@@ -1493,6 +1505,7 @@ def _paste_text_unlocked(
     prepared = prepare_clipboard_text(text, bullet_mode=bullet_mode)
     with state.lock:
         insertion_mode = insertion_mode or state.insertion_mode
+        magic = state.magic_enabled and IS_WINDOWS and not bullet_mode and target is not None
         terminal_enabled = state.punctuation_terminal
         suffix_mode = state.paste_suffix_mode
         state.insertion_sequence += 1
@@ -1566,6 +1579,12 @@ def _paste_text_unlocked(
     )
 
     def finish(ok, outcome):
+        if ok and magic and rewrite_review_manager is not None:
+            # Visual only. Never retry an already delivered paste.
+            with suppress(Exception):
+                if rewrite_review_manager.reveal(target, prepared):
+                    with state.lock:
+                        state.magic_handoff_until = time.monotonic() + 0.55
         APP_DIAGNOSTICS.emit(
             "insertion_output", insertion_id=insertion_id, insertion_outcome=outcome
         )
@@ -1860,6 +1879,13 @@ def cycle_recording_mode() -> bool:
         index = MODES.index(state.recording_rewrite_mode)
         state.recording_rewrite_mode = MODES[(index + 1) % len(MODES)]
     return True
+
+
+def toggle_magic(_icon=None, _item=None):
+    with state.lock:
+        state.magic_enabled = not state.magic_enabled
+    save_settings_to_disk()
+    refresh_tray_menu()
 
 
 def toggle_casual(_icon=None, _item=None, *, chord=False):
@@ -4857,6 +4883,12 @@ def build_settings_menu() -> pystray.Menu:
 
 def build_menu() -> pystray.Menu:
     return pystray.Menu(
+        pystray.MenuItem(
+            "Magic mode",
+            toggle_magic,
+            checked=lambda _item: state.magic_enabled,
+            enabled=lambda _item: IS_WINDOWS and rewrite_review_manager is not None,
+        ),
         pystray.MenuItem(
             "Casual lowercase",
             toggle_casual,

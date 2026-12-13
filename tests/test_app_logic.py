@@ -2114,6 +2114,7 @@ def test_menu_builders_include_expected_top_level_items(monkeypatch):
         "Mute monitor",
     ]
     assert [item.text for item in menu] == [
+        "Magic mode",
         "Casual lowercase",
         "Bullet mode",
         "Mode: Raw",
