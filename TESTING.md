@@ -50,11 +50,9 @@ joiners in words, indented lists, quoted replacements, protected abbreviations,
 and closing punctuation. Seven examples failed before the fixes. The examples
 are synthetic: they do not identify which character caused an earlier live failure.
 
-During Silk verification, test_full_queue_does_not_lose_shutdown_signal
-passed in the focused run but exceeded its five-second join in two full
-runs, including a fresh system temp directory. Moving out of OneDrive is
-not a reliable fix. Check the 512-sample per-row SQLite commit workload
-and worker state before inferring a lost shutdown signal.
+The full timing queue test verifies all 512 rows after shutdown. Individual
+commits exceeded five seconds in previous full runs even outside OneDrive.
+Drain an existing backlog in one bounded transaction; don't extend the timeout.
 
 ## Paste and punctuation regressions
 

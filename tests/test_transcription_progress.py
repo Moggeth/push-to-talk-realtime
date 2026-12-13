@@ -173,6 +173,9 @@ def test_full_queue_does_not_lose_shutdown_signal(tmp_path, monkeypatch):
         release.set()
         estimator._worker.join(5)
     assert not estimator._worker.is_alive()
+    with original(tmp_path / "timings.db") as db:
+        assert db.execute("SELECT count(*) FROM timings").fetchone() == (MAX_SAMPLES,)
+    db.close()
 
 
 def test_timing_thread_start_failure_does_not_escape(monkeypatch, tmp_path):

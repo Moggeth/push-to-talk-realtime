@@ -143,9 +143,17 @@ class TimingEstimator:
                         sample = self._queue.get(timeout=0.1)
                     except queue.Empty:
                         continue
-                    db.execute(
+                    # Drain only the existing backlog; never wait for a batch to fill.
+                    batch = [(sample.key, sample.audio_s, sample.elapsed_s, sample.at)]
+                    for _ in range(MAX_SAMPLES - 1):
+                        try:
+                            sample = self._queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        batch.append((sample.key, sample.audio_s, sample.elapsed_s, sample.at))
+                    db.executemany(
                         "INSERT INTO timings VALUES (?,?,?,?)",
-                        (sample.key, sample.audio_s, sample.elapsed_s, sample.at),
+                        batch,
                     )
                     db.execute(
                         "DELETE FROM timings WHERE at < ? OR rowid NOT IN "
