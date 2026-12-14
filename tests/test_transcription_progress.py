@@ -1,6 +1,7 @@
 import math
 import sqlite3
 import threading
+import time
 from dataclasses import replace
 
 import pytest
@@ -89,8 +90,9 @@ def test_persistence_roundtrip_and_bounded_storage(tmp_path):
     path = tmp_path / "timings.db"
     estimator = TimingEstimator()
     estimator.start(path)
+    timestamp = time.time()
     for _ in range(12):
-        estimator.observe("recorded:model", 30, 4)
+        estimator.observe("recorded:model", 30, 4, now=timestamp)
     estimator.close()
     assert not estimator._worker.is_alive()
     with sqlite3.connect(path) as db:

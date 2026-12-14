@@ -929,3 +929,7 @@ and supervisor PIDs must remain unchanged. Diagnostic output is under ignored
 `logs/windowless-readiness-20261003.json`.
 
 Live acceptance: 80.017 seconds spanning a manual task invocation and the next one-minute recurrence found zero visible ConsoleWindowClass or Windows Terminal windows. Both task runs completed with exit 0. Existing supervisor PID1476 and application PID73576 retained their original start times. Two focused tests passed in 0.05s; Ruff passed.
+
+## CI reproducibility
+
+Use Ruff 0.14.10 to match CI. Linux needs libportaudio2 before importing sounddevice, even with dummy input backends. Timing persistence tests deliberately use equal timestamps because Windows clocks can return the same instant for multiple observations. A worker restart must preserve the observation count without replaying history twice.

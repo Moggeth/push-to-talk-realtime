@@ -8,7 +8,7 @@ import queue
 import sqlite3
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,9 +135,16 @@ class TimingEstimator:
                     ):
                         loaded.append(Sample(key, audio, elapsed, at))
                 with self._lock:
-                    self._samples = deque(
-                        dict.fromkeys([*loaded, *self._samples]), maxlen=MAX_SAMPLES
-                    )
+                    # A coarse clock can give separate observations identical timestamps.
+                    # Match only the overlap with memory when restarting this worker.
+                    in_memory = Counter(self._samples)
+                    history = []
+                    for sample in loaded:
+                        if in_memory[sample]:
+                            in_memory[sample] -= 1
+                        else:
+                            history.append(sample)
+                    self._samples = deque([*history, *self._samples], maxlen=MAX_SAMPLES)
                 while not self._stop.is_set() or not self._queue.empty():
                     try:
                         sample = self._queue.get(timeout=0.1)
