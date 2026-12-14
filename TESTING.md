@@ -932,4 +932,4 @@ Live acceptance: 80.017 seconds spanning a manual task invocation and the next o
 
 ## CI reproducibility
 
-Use Ruff 0.14.10 to match CI. Linux needs libportaudio2 before importing sounddevice, even with dummy input backends. Timing persistence tests deliberately use equal timestamps because Windows clocks can return the same instant for multiple observations. A worker restart must preserve the observation count without replaying history twice.
+Use Ruff 0.14.10 to match CI. Headless Linux needs libportaudio2 and a running PulseAudio daemon before importing sounddevice (the library alone produced PaErrorCode -9999), even with dummy input backends. Timing persistence tests deliberately use equal timestamps because Windows clocks can return the same instant for multiple observations. A worker restart must preserve the observation count without replaying history twice.
